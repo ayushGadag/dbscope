@@ -12,6 +12,7 @@ from dbscope.metadata.queries import (
     COLUMNS_QUERY,
     CONSTRAINTS_QUERY,
     FOREIGN_KEYS_QUERY,
+    INDEXES_QUERY,
     PRIMARY_KEYS_QUERY,
     SCHEMAS_QUERY,
 )
@@ -77,6 +78,7 @@ def normalize_schema_metadata(
     constraint_rows: Optional[List[Dict[str, Any]]] = None,
     schema_rows: Optional[List[Dict[str, Any]]] = None,
     schema_name: str = "public",
+    index_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Transform raw PostgreSQL catalog records into clean, structured schema metadata.
@@ -86,25 +88,15 @@ def normalize_schema_metadata(
                      table_name, column_name, data_type, is_nullable, ordinal_position.
         pk_rows: Optional raw records from information_schema constraints containing
                  table_name and column_name of primary keys.
+        fk_rows: Optional raw records for foreign key relationships.
+        constraint_rows: Optional raw records for table constraints.
+        schema_rows: Optional raw records for available database schemas.
+        schema_name: Inspected schema name (defaults to 'public').
+        index_rows: Optional raw records from pg_indexes containing
+                    table_name, index_name, and index_def.
 
     Returns:
-        Structured dictionary matching:
-        {
-            "tables": [
-                {
-                    "name": "users",
-                    "columns": [
-                        {
-                            "name": "id",
-                            "data_type": "integer",
-                            "is_nullable": False,
-                            "is_primary_key": True
-                        },
-                        ...
-                    ]
-                }
-            ]
-        }
+        Structured dictionary matching SchemaMetadataResponse.
     """
     # Build set of (table_name, column_name) for primary keys
     pk_set: Set[tuple] = set()
@@ -150,6 +142,24 @@ def normalize_schema_metadata(
                 }
             )
 
+    # Group indexes by table
+    index_map: Dict[str, List[Dict[str, Any]]] = {}
+    if index_rows:
+        for row in index_rows:
+            table = row.get("table_name") or row.get("tablename")
+            index_name = row.get("index_name") or row.get("indexname")
+            if not table or not index_name:
+                continue
+            if table not in index_map:
+                index_map[table] = []
+            index_map[table].append(
+                {
+                    "name": index_name,
+                    "table": table,
+                    "definition": row.get("index_def") or row.get("indexdef") or "",
+                }
+            )
+
     # Group columns by table while maintaining discovery order
     tables_map: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -183,6 +193,7 @@ def normalize_schema_metadata(
             "columns": cols,
             "foreign_keys": fk_map.get(tbl_name, []),
             "constraints": constraint_map.get(tbl_name, []),
+            "indexes": index_map.get(tbl_name, []),
         }
         for tbl_name, cols in tables_map.items()
     ]
@@ -307,13 +318,45 @@ class PostgresMetadataService:
                 f"A running PostgreSQL database is required for live inspection."
             )
 
+    def _collect_schema_metadata(self, cur: Any, schema_name: str) -> Dict[str, Any]:
+        """Execute read-only catalog queries on an open cursor and normalize results."""
+        cur.execute("SET TRANSACTION READ ONLY;")
+
+        cur.execute(COLUMNS_QUERY, {"schema": schema_name})
+        col_rows = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(PRIMARY_KEYS_QUERY, {"schema": schema_name})
+        pk_rows = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(FOREIGN_KEYS_QUERY, {"schema": schema_name})
+        fk_rows = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(CONSTRAINTS_QUERY, {"schema": schema_name})
+        constraint_rows = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(INDEXES_QUERY, {"schema": schema_name})
+        index_rows = [dict(r) for r in cur.fetchall()]
+
+        cur.execute(SCHEMAS_QUERY)
+        schema_rows = [dict(r) for r in cur.fetchall()]
+
+        return normalize_schema_metadata(
+            column_rows=col_rows,
+            pk_rows=pk_rows,
+            fk_rows=fk_rows,
+            constraint_rows=constraint_rows,
+            schema_rows=schema_rows,
+            schema_name=schema_name,
+            index_rows=index_rows,
+        )
+
     def inspect_schema(self, schema_name: str = "public") -> Dict[str, Any]:
         """
         Inspect PostgreSQL schema metadata for the given schema using catalog queries.
 
         Guarantees:
         - Never queries application rows.
-        - Only queries information_schema catalogs.
+        - Only queries information_schema and pg_indexes catalogs.
         - Enforces read-only transaction.
         """
         if not self.connection_url:
@@ -332,62 +375,14 @@ class PostgresMetadataService:
                 )
                 try:
                     with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
-                        cur.execute("SET TRANSACTION READ ONLY;")
-
-                        cur.execute(COLUMNS_QUERY, {"schema": schema_name})
-                        col_rows = [dict(r) for r in cur.fetchall()]
-
-                        cur.execute(PRIMARY_KEYS_QUERY, {"schema": schema_name})
-                        pk_rows = [dict(r) for r in cur.fetchall()]
-
-                        cur.execute(FOREIGN_KEYS_QUERY, {"schema": schema_name})
-                        fk_rows = [dict(r) for r in cur.fetchall()]
-
-                        cur.execute(CONSTRAINTS_QUERY, {"schema": schema_name})
-                        constraint_rows = [dict(r) for r in cur.fetchall()]
-
-                        cur.execute(SCHEMAS_QUERY)
-                        schema_rows = [dict(r) for r in cur.fetchall()]
-
-                        return normalize_schema_metadata(
-                            column_rows=col_rows,
-                            pk_rows=pk_rows,
-                            fk_rows=fk_rows,
-                            constraint_rows=constraint_rows,
-                            schema_rows=schema_rows,
-                            schema_name=schema_name,
-                        )
+                        return self._collect_schema_metadata(cur, schema_name)
                 finally:
                     conn.close()
             else:
                 import psycopg.rows
                 with driver.connect(self.connection_url, connect_timeout=3) as conn:
                     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-                        cur.execute("SET TRANSACTION READ ONLY;")
-
-                        cur.execute(COLUMNS_QUERY, {"schema": schema_name})
-                        col_rows = cur.fetchall()
-
-                        cur.execute(PRIMARY_KEYS_QUERY, {"schema": schema_name})
-                        pk_rows = cur.fetchall()
-
-                        cur.execute(FOREIGN_KEYS_QUERY, {"schema": schema_name})
-                        fk_rows = cur.fetchall()
-
-                        cur.execute(CONSTRAINTS_QUERY, {"schema": schema_name})
-                        constraint_rows = cur.fetchall()
-
-                        cur.execute(SCHEMAS_QUERY)
-                        schema_rows = cur.fetchall()
-
-                        return normalize_schema_metadata(
-                            column_rows=col_rows,
-                            pk_rows=pk_rows,
-                            fk_rows=fk_rows,
-                            constraint_rows=constraint_rows,
-                            schema_rows=schema_rows,
-                            schema_name=schema_name,
-                        )
+                        return self._collect_schema_metadata(cur, schema_name)
 
         except Exception as e:
             safe_error = mask_connection_url(str(e))

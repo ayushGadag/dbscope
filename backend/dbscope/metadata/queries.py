@@ -79,6 +79,22 @@ ORDER BY
     tc.table_name, tc.constraint_name;
 """
 
+# Query table indexes for a given schema.
+# Targets PostgreSQL pg_indexes system view.
+INDEXES_QUERY = """
+SELECT
+    tablename AS table_name,
+    indexname AS index_name,
+    indexdef AS index_def
+FROM
+    pg_indexes
+WHERE
+    schemaname = %(schema)s
+ORDER BY
+    tablename,
+    indexname;
+"""
+
 # Query available schemas in the database excluding internal catalogs.
 SCHEMAS_QUERY = """
 SELECT
@@ -86,7 +102,9 @@ SELECT
 FROM
     information_schema.schemata
 WHERE
-    schema_name NOT IN ('pg_catalog', 'information_schema')
+    schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    AND schema_name NOT LIKE 'pg_temp_%'
+    AND schema_name NOT LIKE 'pg_toast_temp_%'
 ORDER BY
     schema_name;
 """

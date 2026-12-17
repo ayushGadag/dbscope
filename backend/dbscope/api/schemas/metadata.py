@@ -29,12 +29,20 @@ class ConstraintMetadata(BaseModel):
     column: Optional[str] = Field(None, description="Affected column name if applicable.")
 
 
+class IndexMetadata(BaseModel):
+    """Metadata for table indexes."""
+    name: str = Field(..., description="Index name.")
+    table: str = Field(..., description="Associated table name.")
+    definition: str = Field(..., description="SQL index definition.")
+
+
 class TableMetadata(BaseModel):
     """Metadata for a database table."""
     name: str = Field(..., description="Table name.")
     columns: List[ColumnMetadata] = Field(default_factory=list, description="List of columns.")
     foreign_keys: List[ForeignKeyMetadata] = Field(default_factory=list, description="List of foreign keys.")
     constraints: List[ConstraintMetadata] = Field(default_factory=list, description="List of table constraints.")
+    indexes: List[IndexMetadata] = Field(default_factory=list, description="List of table indexes.")
 
 
 class TestConnectionRequest(BaseModel):

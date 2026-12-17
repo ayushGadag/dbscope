@@ -141,6 +141,56 @@ class TestPostgresMetadataService:
         assert result["tables"][1]["name"] == "orders"
         assert len(result["tables"][1]["columns"]) == 2
         assert result["tables"][1]["columns"][0]["is_primary_key"] is True
+        assert result["tables"][0]["indexes"] == []
+        assert result["tables"][1]["indexes"] == []
+
+    def test_normalize_schema_metadata_multiple_indexes_single_table(self):
+        """Test normalizing multiple indexes attached to a single table."""
+        raw_columns = [
+            {"table_name": "users", "column_name": "id", "data_type": "integer", "is_nullable": "NO", "ordinal_position": 1},
+            {"table_name": "users", "column_name": "name", "data_type": "character varying", "is_nullable": "NO", "ordinal_position": 2},
+            {"table_name": "users", "column_name": "email", "data_type": "character varying", "is_nullable": "NO", "ordinal_position": 3},
+        ]
+        raw_indexes = [
+            {"table_name": "users", "index_name": "users_pkey", "index_def": "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)"},
+            {"table_name": "users", "index_name": "users_email_key", "index_def": "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (email)"},
+            {"table_name": "users", "index_name": "idx_users_name", "index_def": "CREATE INDEX idx_users_name ON public.users USING btree (name)"},
+        ]
+
+        result = normalize_schema_metadata(raw_columns, index_rows=raw_indexes)
+
+        assert len(result["tables"]) == 1
+        indexes = result["tables"][0]["indexes"]
+        assert len(indexes) == 3
+        assert [idx["name"] for idx in indexes] == ["users_pkey", "users_email_key", "idx_users_name"]
+        assert all(idx["table"] == "users" for idx in indexes)
+        assert indexes[2]["definition"] == "CREATE INDEX idx_users_name ON public.users USING btree (name)"
+
+    def test_normalize_schema_metadata_multiple_tables_and_unindexed_table(self):
+        """Test table-to-index mapping across multiple tables including tables without indexes."""
+        raw_columns = [
+            {"table_name": "users", "column_name": "id", "data_type": "integer", "is_nullable": "NO", "ordinal_position": 1},
+            {"table_name": "orders", "column_name": "id", "data_type": "integer", "is_nullable": "NO", "ordinal_position": 1},
+            {"table_name": "orders", "column_name": "user_id", "data_type": "integer", "is_nullable": "YES", "ordinal_position": 2},
+            {"table_name": "audit_logs", "column_name": "message", "data_type": "text", "is_nullable": "YES", "ordinal_position": 1},
+        ]
+        raw_indexes = [
+            {"table_name": "users", "index_name": "users_pkey", "index_def": "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)"},
+            {"table_name": "orders", "index_name": "orders_pkey", "index_def": "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)"},
+            {"table_name": "orders", "index_name": "idx_orders_user_id", "index_def": "CREATE INDEX idx_orders_user_id ON public.orders USING btree (user_id)"},
+            {"table_name": "unmatched_table", "index_name": "idx_orphan", "index_def": "CREATE INDEX idx_orphan ON public.unmatched_table USING btree (id)"},
+        ]
+
+        result = normalize_schema_metadata(raw_columns, index_rows=raw_indexes)
+        by_table = {tbl["name"]: tbl for tbl in result["tables"]}
+
+        assert [idx["name"] for idx in by_table["users"]["indexes"]] == ["users_pkey"]
+        assert by_table["users"]["indexes"][0]["table"] == "users"
+
+        assert [idx["name"] for idx in by_table["orders"]["indexes"]] == ["orders_pkey", "idx_orders_user_id"]
+        assert all(idx["table"] == "orders" for idx in by_table["orders"]["indexes"])
+
+        assert by_table["audit_logs"]["indexes"] == []
 
     def test_service_raises_on_empty_url(self):
         """Service raises ValueError if connection URL is empty."""
@@ -186,3 +236,87 @@ class TestMetadataAPI:
         detail = response.json()["detail"]
         assert secret_pass not in detail
         assert "appuser:****@127.0.0.1" in detail
+
+
+class TestLivePostgresIndexExtraction:
+    """Live integration tests against the running Docker PostgreSQL 16 test database."""
+
+    LIVE_DB_URL = "postgresql://dbscope:dbscope123@localhost:5432/dbscope_test"
+
+    def test_live_service_extracts_indexes_matching_pg_indexes(self):
+        """Verify PostgresMetadataService extracts exact indexes from live dbscope_test database."""
+        import psycopg
+        import psycopg.rows
+
+        with psycopg.connect(self.LIVE_DB_URL, connect_timeout=3) as conn:
+            with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+                cur.execute("SET TRANSACTION READ ONLY;")
+                cur.execute(
+                    "SELECT tablename, indexname, indexdef FROM pg_indexes "
+                    "WHERE schemaname = 'public' ORDER BY tablename, indexname;"
+                )
+                expected_rows = cur.fetchall()
+
+        expected_by_table = {}
+        for row in expected_rows:
+            expected_by_table.setdefault(row["tablename"], []).append(
+                {
+                    "name": row["indexname"],
+                    "table": row["tablename"],
+                    "definition": row["indexdef"],
+                }
+            )
+
+        service = PostgresMetadataService(connection_url=self.LIVE_DB_URL)
+        result = service.inspect_schema(schema_name="public")
+
+        assert "pg_toast" not in result["schemas"]
+        assert "public" in result["schemas"]
+
+        tables_by_name = {t["name"]: t for t in result["tables"]}
+        assert "users" in tables_by_name
+        assert "orders" in tables_by_name
+
+        assert tables_by_name["users"]["indexes"] == expected_by_table["users"]
+        assert tables_by_name["orders"]["indexes"] == expected_by_table["orders"]
+
+        assert {i["name"] for i in tables_by_name["users"]["indexes"]} == {
+            "users_pkey",
+            "users_email_key",
+            "idx_users_name",
+        }
+        assert {i["name"] for i in tables_by_name["orders"]["indexes"]} == {
+            "orders_pkey",
+            "idx_orders_user_id",
+        }
+
+    def test_live_api_inspect_returns_indexes(self):
+        """Verify POST /api/metadata/inspect returns structured index metadata from live PostgreSQL."""
+        payload = {
+            "host": "localhost",
+            "port": 5432,
+            "database": "dbscope_test",
+            "username": "dbscope",
+            "password": "dbscope123",
+            "schema_name": "public",
+        }
+        response = client.post("/api/metadata/inspect", json=payload)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert "pg_toast" not in data["schemas"]
+
+        tables_by_name = {t["name"]: t for t in data["tables"]}
+        assert {i["name"] for i in tables_by_name["users"]["indexes"]} == {
+            "users_pkey",
+            "users_email_key",
+            "idx_users_name",
+        }
+        assert {i["name"] for i in tables_by_name["orders"]["indexes"]} == {
+            "orders_pkey",
+            "idx_orders_user_id",
+        }
+        for tbl_name, tbl in tables_by_name.items():
+            for idx in tbl["indexes"]:
+                assert idx["table"] == tbl_name
+                assert idx["definition"].upper().startswith("CREATE ")
