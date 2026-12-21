@@ -10,8 +10,9 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { impactService } from '../services/impactService';
+import { riskService } from '../services/riskService';
 import { scannerService } from '../services/scannerService';
-import type { ImpactResult } from '../types';
+import type { ImpactResult, RiskAssessment } from '../types';
 import { RiskBadge } from '../components/ui/RiskBadge';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -19,26 +20,34 @@ import { Button } from '../components/ui/Button';
 export const ImpactAnalysis: React.FC = () => {
   const navigate = useNavigate();
   const [impactData, setImpactData] = useState<ImpactResult | null>(null);
+  const [riskData, setRiskData] = useState<RiskAssessment | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedType, setSelectedType] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     const activeDb = scannerService.getActiveDbConfig();
-    impactService
-      .getImpactAnalysis('users.email', activeDb)
-      .then((data) => {
+    const activeTarget = scannerService.getActiveAnalysisTarget();
+    Promise.all([
+      impactService.getImpactAnalysis(activeTarget.changedObject, activeDb, activeTarget.sql),
+      riskService.getRiskAssessment(activeTarget.changedObject, activeDb, activeTarget.sql).catch(() => null),
+    ])
+      .then(([data, risk]) => {
         setImpactData(data);
+        setRiskData(risk);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Failed to compute impact analysis.');
         setLoading(false);
       });
   }, []);
 
   const components = impactData?.components || [];
-  const targetObject = impactData?.changed_object || 'users.email';
+  const targetObject = impactData?.changed_object || scannerService.getActiveAnalysisTarget().changedObject;
 
   const filtered = components.filter((comp) => {
     const matchesSearch =
@@ -53,10 +62,16 @@ export const ImpactAnalysis: React.FC = () => {
     return matchesSearch && matchesType;
   });
 
-  const hasHighSeverity = components.some((c) => c.severity === 'High');
-  const hasMediumSeverity = components.some((c) => c.severity === 'Medium');
-  const overallSeverity = hasHighSeverity ? 'HIGH' : hasMediumSeverity ? 'MEDIUM' : 'LOW';
-  const severityScore = hasHighSeverity ? 88 : hasMediumSeverity ? 45 : 15;
+  const overallSeverity =
+    riskData?.riskLevel ||
+    (components.some((c) => c.severity === 'High')
+      ? 'HIGH'
+      : components.some((c) => c.severity === 'Medium')
+      ? 'MEDIUM'
+      : 'LOW');
+  const hasHighSeverity = overallSeverity === 'CRITICAL' || overallSeverity === 'HIGH';
+  const hasMediumSeverity = overallSeverity === 'MEDIUM';
+  const severityScore = riskData?.score ?? (hasHighSeverity ? 8.0 : hasMediumSeverity ? 4.0 : 0.4);
 
   return (
     <div className="space-y-6">
@@ -82,7 +97,11 @@ export const ImpactAnalysis: React.FC = () => {
         </Button>
       </div>
 
-      {loading && !impactData ? (
+      {error ? (
+        <div className="p-6 text-center text-rose-700 bg-rose-50 rounded-2xl border border-rose-200 text-xs">
+          {error}
+        </div>
+      ) : loading && !impactData ? (
         <div className="p-12 text-center text-slate-500 bg-white rounded-2xl border border-[#e2e7e2] flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
           <span className="text-xs">Computing impact matrix across code AST...</span>
@@ -95,8 +114,15 @@ export const ImpactAnalysis: React.FC = () => {
               <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 font-mono">
                 Target Schema Object
               </span>
-              <div className="text-base font-semibold font-mono text-slate-900">{targetObject}</div>
-              <div className="text-xs text-slate-500">Database schema attribute reference</div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-base font-semibold font-mono text-slate-900">{targetObject}</span>
+                {impactData?.operation && <Badge variant="info">{impactData.operation}</Badge>}
+              </div>
+              <div className="text-xs text-slate-500">
+                {impactData?.affectedTables?.length
+                  ? `Tables: ${impactData.affectedTables.join(', ')}`
+                  : 'Database schema attribute reference'}
+              </div>
             </div>
 
             <div className="rounded-2xl bg-white border border-[#e2e7e2] p-5 shadow-[0_4px_20px_-2px_rgba(18,33,25,0.04)] space-y-1.5">
@@ -137,6 +163,27 @@ export const ImpactAnalysis: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {(impactData?.explanation || (impactData?.impactCategories && impactData.impactCategories.length > 0)) && (
+            <div className="rounded-2xl bg-white border border-[#e2e7e2] p-4 shadow-[0_4px_20px_-2px_rgba(18,33,25,0.04)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="text-xs text-slate-700 leading-relaxed">
+                <span className="font-semibold text-slate-900 mr-1.5">Impact Propagation:</span>
+                {impactData.explanation}
+              </div>
+              {impactData.impactCategories && impactData.impactCategories.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 shrink-0">
+                  {impactData.impactCategories.map((cat) => (
+                    <span
+                      key={cat}
+                      className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200"
+                    >
+                      {cat}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Filter and Search Bar */}
           <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">

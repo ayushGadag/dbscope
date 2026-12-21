@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -12,7 +12,6 @@ import {
   FileText,
   Search,
   Bell,
-  CheckCircle2,
   Database,
   LogIn,
   LogOut,
@@ -21,6 +20,12 @@ import {
   Server
 } from 'lucide-react';
 import { Modal, Input, Button } from '../components/ui';
+import {
+  DBSCOPE_STATE_EVENT,
+  scannerService,
+  type ActiveTelemetrySnapshot,
+} from '../services/scannerService';
+import type { DatabaseConfig, SchemaMetadata } from '../types';
 
 interface NavItem {
   name: string;
@@ -64,96 +69,167 @@ export const DashboardLayout: React.FC = () => {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
 
+  const [dbConfig, setDbConfig] = useState<DatabaseConfig>(() => scannerService.getActiveDbConfig());
+  const [activeTarget, setActiveTarget] = useState(() => scannerService.getActiveAnalysisTarget());
+  const [schemaMetadata, setSchemaMetadata] = useState<SchemaMetadata | null>(() =>
+    scannerService.getActiveSchemaMetadata()
+  );
+  const [telemetry, setTelemetry] = useState<ActiveTelemetrySnapshot | null>(() =>
+    scannerService.getActiveTelemetry()
+  );
+  const [activeSource, setActiveSource] = useState(() => scannerService.getActiveSource());
+
+  useEffect(() => {
+    const syncState = () => {
+      setDbConfig(scannerService.getActiveDbConfig());
+      setActiveTarget(scannerService.getActiveAnalysisTarget());
+      setSchemaMetadata(scannerService.getActiveSchemaMetadata());
+      setTelemetry(scannerService.getActiveTelemetry());
+      setActiveSource(scannerService.getActiveSource());
+    };
+    window.addEventListener(DBSCOPE_STATE_EVENT, syncState);
+    window.addEventListener('storage', syncState);
+    return () => {
+      window.removeEventListener(DBSCOPE_STATE_EVENT, syncState);
+      window.removeEventListener('storage', syncState);
+    };
+  }, []);
+
+  const hasDb = Boolean(dbConfig.host && dbConfig.database);
+  const tableCount = schemaMetadata?.tables?.length ?? 0;
+  const columnCount =
+    schemaMetadata?.tables?.reduce((acc, t) => acc + t.columns.length, 0) ?? 0;
+  const graphNodesCount = telemetry?.unified?.graph?.nodes?.length ?? 0;
+  const depCount = telemetry?.unified?.application_dependencies?.length ?? 0;
+  const riskScore = telemetry?.risk?.score;
+  const riskLevel = telemetry?.risk?.riskLevel;
+  const riskColor =
+    riskLevel === 'CRITICAL' || riskLevel === 'HIGH'
+      ? '#ef4444'
+      : riskLevel === 'MEDIUM'
+      ? '#f59e0b'
+      : '#10b981';
+
   // Dynamic Page Meta for Hero Section
   const getPageMeta = () => {
     const p = location.pathname;
     if (p === '/') {
       return {
         title: 'Overview',
-        subtitle: 'Production database schema changes & AST impact telemetry',
-        kpi1: { label: 'Migration Safety', value: '92%', icon: 'shield', color: '#10b981' },
-        kpi2: { label: 'Blast Radius', value: '14 Nodes', icon: 'network', color: '#f59e0b' },
-        kpi3: { label: 'Breaking Drops', value: '1 Active', icon: 'flame', color: '#ef4444' },
+        subtitle: 'Live PostgreSQL schema inspection & Python AST impact telemetry',
+        kpi1: {
+          label: 'Risk Score',
+          value: riskScore !== undefined ? `${riskScore.toFixed(1)} / 10` : 'Pending Run',
+          icon: 'shield',
+          color: riskScore !== undefined ? riskColor : '#0ea5e9',
+        },
+        kpi2: {
+          label: 'Blast Radius',
+          value: graphNodesCount > 0 ? `${graphNodesCount} Nodes` : 'Not Scanned',
+          icon: 'network',
+          color: '#f59e0b',
+        },
+        kpi3: {
+          label: 'Policy Gate',
+          value: telemetry?.risk?.action || (riskLevel ? riskLevel : 'Ready'),
+          icon: 'flame',
+          color: riskColor,
+        },
       };
     }
     if (p === '/projects') {
       return {
         title: 'Projects & Workspaces',
-        subtitle: 'Registered codebases, database targets, and GitHub repositories',
-        kpi1: { label: 'Active Projects', value: '3 Ready', icon: 'folder', color: '#10b981' },
-        kpi2: { label: 'Git Sync', value: 'Clean', icon: 'git', color: '#0ea5e9' },
-        kpi3: { label: 'Postgres Host', value: 'Port 5432', icon: 'database', color: '#f59e0b' },
+        subtitle: 'Registered codebases, database targets, and sample demo workspaces',
+        kpi1: { label: 'Active DB', value: hasDb ? dbConfig.database : 'Not Connected', icon: 'folder', color: '#10b981' },
+        kpi2: { label: 'App Source', value: activeSource ? activeSource.name : 'Backend Default', icon: 'git', color: '#0ea5e9' },
+        kpi3: { label: 'Postgres Port', value: hasDb ? `Port ${dbConfig.port}` : 'Port 5432', icon: 'database', color: '#f59e0b' },
       };
     }
     if (p === '/scanner') {
       return {
         title: 'Project Scanner',
-        subtitle: 'Inspect SQLAlchemy models, Pydantic schemas, and FastAPI route handlers',
-        kpi1: { label: 'Parsed Files', value: '48 Modules', icon: 'code', color: '#10b981' },
-        kpi2: { label: 'ORM Entities', value: '12 Models', icon: 'layers', color: '#0ea5e9' },
-        kpi3: { label: 'Public Routes', value: '26 Endpoints', icon: 'globe', color: '#f59e0b' },
+        subtitle: 'Inspect live PostgreSQL schemas, tables, columns, and upload Python source archives',
+        kpi1: { label: 'Tables Found', value: tableCount > 0 ? `${tableCount} Tables` : 'Awaiting Scan', icon: 'code', color: '#10b981' },
+        kpi2: { label: 'Columns Found', value: columnCount > 0 ? `${columnCount} Columns` : 'Pending', icon: 'layers', color: '#0ea5e9' },
+        kpi3: { label: 'Source Archive', value: activeSource ? activeSource.name : 'Default Sample', icon: 'globe', color: '#f59e0b' },
       };
     }
     if (p === '/analyze') {
       return {
         title: 'Analyze DDL Change',
-        subtitle: 'Simulate PostgreSQL schema alterations before pushing migrations',
-        kpi1: { label: 'AST Engine', value: 'v2.1 Deterministic', icon: 'cpu', color: '#10b981' },
-        kpi2: { label: 'Parser Syntax', value: 'ANSI/Postgres', icon: 'code', color: '#0ea5e9' },
-        kpi3: { label: 'Simulation Mode', value: 'Zero-Lock Dry Run', icon: 'shield', color: '#f59e0b' },
+        subtitle: 'Simulate PostgreSQL schema alterations against live DB metadata and AST lineage',
+        kpi1: { label: 'Target Object', value: activeTarget.changedObject || 'None', icon: 'cpu', color: '#10b981' },
+        kpi2: { label: 'DB Mode', value: hasDb ? 'Live PostgreSQL' : 'AST Only', icon: 'code', color: '#0ea5e9' },
+        kpi3: { label: 'Dependencies', value: depCount > 0 ? `${depCount} Detected` : 'Run Analysis', icon: 'shield', color: '#f59e0b' },
       };
     }
     if (p === '/graph') {
       return {
         title: 'Lineage Graph',
         subtitle: 'Multi-tiered dependency tracing across SQL, ORM, schemas, and routes',
-        kpi1: { label: 'Graph Nodes', value: '42 Total', icon: 'network', color: '#10b981' },
-        kpi2: { label: 'Max Depth', value: '4 Tiers', icon: 'layers', color: '#0ea5e9' },
-        kpi3: { label: 'Circular Refs', value: '0 Clean', icon: 'shield', color: '#10b981' },
+        kpi1: { label: 'Graph Nodes', value: graphNodesCount > 0 ? `${graphNodesCount} Total` : 'Pending', icon: 'network', color: '#10b981' },
+        kpi2: { label: 'Active Target', value: activeTarget.changedObject, icon: 'layers', color: '#0ea5e9' },
+        kpi3: { label: 'App Consumers', value: `${depCount} Matched`, icon: 'shield', color: '#10b981' },
       };
     }
     if (p === '/impact') {
       return {
         title: 'Impact Matrix',
         subtitle: 'Downstream affected consumer mapping with blast radius severity',
-        kpi1: { label: 'Vulnerable Routes', value: '4 Endpoints', icon: 'alert', color: '#ef4444' },
-        kpi2: { label: 'Schema Drift', value: '1 Detected', icon: 'layers', color: '#f59e0b' },
-        kpi3: { label: 'Blast Coverage', value: '88% Peak', icon: 'flame', color: '#ef4444' },
+        kpi1: { label: 'Affected Items', value: `${depCount} Consumers`, icon: 'alert', color: riskColor },
+        kpi2: { label: 'Target Column', value: activeTarget.changedObject, icon: 'layers', color: '#f59e0b' },
+        kpi3: { label: 'Risk Tier', value: riskLevel || 'Pending', icon: 'flame', color: riskColor },
       };
     }
     if (p === '/risk') {
       return {
         title: 'Risk Cockpit',
-        subtitle: 'Safety score evaluation, locking impact, and runtime vulnerability rating',
-        kpi1: { label: 'Overall Risk Score', value: '88 / 100', icon: 'shield', color: '#ef4444' },
-        kpi2: { label: 'Access Lock', value: 'EXCLUSIVE', icon: 'lock', color: '#f59e0b' },
-        kpi3: { label: 'Est. Downtime', value: 'High Risk', icon: 'clock', color: '#ef4444' },
+        subtitle: 'Safety score evaluation, likelihood assessment, and deployment gate rating',
+        kpi1: {
+          label: 'Overall Risk Score',
+          value: riskScore !== undefined ? `${riskScore.toFixed(1)} / 10` : 'Pending',
+          icon: 'shield',
+          color: riskColor,
+        },
+        kpi2: {
+          label: 'Severity Level',
+          value: riskLevel || 'Pending',
+          icon: 'lock',
+          color: riskColor,
+        },
+        kpi3: {
+          label: 'Policy Action',
+          value: telemetry?.risk?.action || 'Pending',
+          icon: 'clock',
+          color: riskColor,
+        },
       };
     }
     if (p === '/plan') {
       return {
         title: 'Zero-Downtime Migration Plan',
-        subtitle: 'Actionable 4-phase rollout playbook for safe backward-compatible deployments',
-        kpi1: { label: 'Rollout Phases', value: '4 Structured', icon: 'check', color: '#10b981' },
-        kpi2: { label: 'Dual-Write State', value: 'Phase 2 Required', icon: 'code', color: '#f59e0b' },
-        kpi3: { label: 'Rollback Safety', value: 'Automated Script', icon: 'shield', color: '#10b981' },
+        subtitle: 'Target-derived rollout playbook generated from active dependency & risk analysis',
+        kpi1: { label: 'Target Object', value: activeTarget.changedObject, icon: 'check', color: '#10b981' },
+        kpi2: { label: 'Consumers', value: `${depCount} Linked`, icon: 'code', color: '#f59e0b' },
+        kpi3: { label: 'Risk Gate', value: riskLevel || 'Pending', icon: 'shield', color: riskColor },
       };
     }
     if (p === '/reports') {
       return {
         title: 'Audit Reports',
-        subtitle: 'Historical schema change records, compliance telemetry, and exportable artifacts',
-        kpi1: { label: 'Total Audits', value: '7 Recorded', icon: 'file', color: '#10b981' },
-        kpi2: { label: 'Export Formats', value: 'JSON / PDF / SQL', icon: 'download', color: '#0ea5e9' },
-        kpi3: { label: 'Compliance Status', value: 'SOC-2 Ready', icon: 'check', color: '#10b981' },
+        subtitle: 'Live session telemetry record and reference sample audit artifacts',
+        kpi1: { label: 'Live Telemetry', value: telemetry ? 'Captured' : 'Not Run', icon: 'file', color: '#10b981' },
+        kpi2: { label: 'Active Target', value: activeTarget.changedObject, icon: 'download', color: '#0ea5e9' },
+        kpi3: { label: 'Active DB', value: hasDb ? dbConfig.database : 'Offline / None', icon: 'check', color: '#10b981' },
       };
     }
     return {
       title: 'DBscope Platform',
       subtitle: 'Deterministic database change intelligence',
       kpi1: { label: 'Status', value: 'Operational', icon: 'check', color: '#10b981' },
-      kpi2: { label: 'Target DB', value: 'PostgreSQL 16', icon: 'database', color: '#0ea5e9' },
-      kpi3: { label: 'Engine', value: 'v2.1 Deterministic', icon: 'cpu', color: '#10b981' },
+      kpi2: { label: 'Target DB', value: hasDb ? dbConfig.database : 'PostgreSQL 16', icon: 'database', color: '#0ea5e9' },
+      kpi3: { label: 'Engine', value: 'AST Deterministic', icon: 'cpu', color: '#10b981' },
     };
   };
 
@@ -206,10 +282,18 @@ export const DashboardLayout: React.FC = () => {
                 </span>
               </NavLink>
 
-              <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-medium text-emerald-200 border border-white/15 backdrop-blur-md">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>ecommerce_prod:5432</span>
-              </span>
+              <NavLink
+                to="/scanner"
+                className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-medium text-emerald-200 border border-white/15 backdrop-blur-md transition-colors"
+                title={hasDb ? `${dbConfig.host}:${dbConfig.port}/${dbConfig.database}` : 'Configure PostgreSQL in Scanner'}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    hasDb ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                  }`}
+                />
+                <span>{hasDb ? `${dbConfig.database}:${dbConfig.port}` : 'No DB Linked'}</span>
+              </NavLink>
             </div>
 
             {/* Center: Horizontal Navigation Links (Signature Reference Style!) */}
@@ -252,17 +336,48 @@ export const DashboardLayout: React.FC = () => {
                 {notificationOpen && (
                   <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white text-slate-900 shadow-xl border border-gray-100 p-3 z-50 text-xs">
                     <div className="font-semibold text-slate-900 pb-2 border-b border-gray-100 flex items-center justify-between">
-                      <span>Schema Alerts</span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 font-bold">1 Critical</span>
+                      <span>Session Telemetry Alerts</span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                          riskLevel === 'CRITICAL' || riskLevel === 'HIGH'
+                            ? 'bg-rose-50 text-rose-600'
+                            : riskLevel === 'MEDIUM'
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {riskLevel || 'READY'}
+                      </span>
                     </div>
                     <div className="py-2 space-y-2">
-                      <div className="p-2 rounded-xl bg-rose-50/60 border border-rose-100">
-                        <div className="font-medium text-rose-700">Breaking DDL Mutation</div>
-                        <div className="text-[11px] text-slate-600 mt-0.5 font-mono">users.email column drop</div>
-                      </div>
+                      {telemetry ? (
+                        <div className="p-2 rounded-xl bg-rose-50/60 border border-rose-100">
+                          <div className="font-medium text-rose-700">
+                            {telemetry.unified?.migration?.operation || 'DDL Analysis'} ({telemetry.risk?.score?.toFixed(1) ?? '—'}/10)
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5 font-mono truncate">
+                            {telemetry.changedObject} • {depCount} downstream dep{depCount === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-2 rounded-xl bg-slate-50 border border-slate-100">
+                          <div className="font-medium text-slate-700">No Active Migration Run</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Analyze a SQL change on Analyze DDL to populate telemetry.
+                          </div>
+                        </div>
+                      )}
                       <div className="p-2 rounded-xl bg-emerald-50/60 border border-emerald-100">
-                        <div className="font-medium text-emerald-800">AST Lineage Synced</div>
-                        <div className="text-[11px] text-slate-600 mt-0.5">PostgreSQL 16 catalog verified</div>
+                        <div className="font-medium text-emerald-800">
+                          {hasDb ? `DB: ${dbConfig.database}:${dbConfig.port}` : 'DB Connection Pending'}
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5">
+                          {tableCount > 0
+                            ? `${tableCount} tables (${columnCount} cols) cached`
+                            : activeSource
+                            ? `Source: ${activeSource.name}`
+                            : 'Open Scanner to inspect live PostgreSQL'}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -383,38 +498,53 @@ export const DashboardLayout: React.FC = () => {
               
               {/* Glass Pedestal Unit */}
               <div className="w-64 h-28 rounded-2xl bg-white/10 border border-white/20 backdrop-blur-md p-4 flex flex-col justify-between shadow-lg relative overflow-hidden">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Server className="w-4 h-4 text-emerald-300" />
-                    <span className="text-xs font-bold text-white tracking-wide">PG 16.2 CLUSTER</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Server className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <span className="text-xs font-bold text-white tracking-wide truncate">
+                      {hasDb ? dbConfig.database.toUpperCase() : 'PG 16 TARGET'}
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/30">
-                    AST Online
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 shrink-0">
+                    {hasDb ? 'DB Linked' : 'AST Ready'}
                   </span>
                 </div>
 
                 <div className="flex justify-between items-end text-[11px] text-white/80">
-                  <span>Downstream Consumers</span>
-                  <span className="font-mono font-bold text-[#f6b93b]">42 Mapped</span>
+                  <span>{graphNodesCount > 0 ? 'Graph Nodes' : 'Schema Tables'}</span>
+                  <span className="font-mono font-bold text-[#f6b93b]">
+                    {graphNodesCount > 0
+                      ? `${graphNodesCount} Mapped`
+                      : tableCount > 0
+                      ? `${tableCount} Scanned`
+                      : 'Pending Scan'}
+                  </span>
                 </div>
               </div>
 
-              {/* Floating Tag Pill 1: Health (Top Left) */}
+              {/* Floating Tag Pill 1: Risk Score */}
               <div className="absolute -top-1 left-2 px-3 py-1 rounded-full bg-white text-slate-800 text-xs font-semibold shadow-md flex items-center gap-1.5 animate-bounce [animation-duration:3s]">
-                <span className="w-2 h-2 rounded-full bg-rose-500" />
-                <span>Health 92%</span>
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: riskScore !== undefined ? riskColor : '#10b981' }}
+                />
+                <span>{riskScore !== undefined ? `Risk ${riskScore.toFixed(1)}/10` : 'AST Verified'}</span>
               </div>
 
-              {/* Floating Tag Pill 2: Water / Flow (Right Side) */}
+              {/* Floating Tag Pill 2: Source Scope */}
               <div className="absolute top-8 -right-3 px-3 py-1 rounded-full bg-white text-slate-800 text-xs font-semibold shadow-md flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-blue-500" />
-                <span>AST Parser</span>
+                <span>{activeSource ? 'Uploaded App' : 'AST Parser'}</span>
               </div>
 
-              {/* Floating Tag Pill 3: pH / Safety (Bottom Left) */}
+              {/* Floating Tag Pill 3: Policy Action */}
               <div className="absolute -bottom-2 left-6 px-3 py-1 rounded-full bg-white text-slate-800 text-xs font-semibold shadow-md flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                <span>Zero Downtime</span>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    telemetry?.risk?.action === 'REVIEW' ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                />
+                <span>{telemetry?.risk?.action ? `Gate: ${telemetry.risk.action}` : 'Read-Only Safe'}</span>
               </div>
 
             </div>
@@ -456,14 +586,39 @@ export const DashboardLayout: React.FC = () => {
 
           <div className="space-y-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Suggested Entities
+              {telemetry?.unified?.application_dependencies?.length
+                ? 'Active Session Lineage Entities'
+                : 'Quick Workspace Shortcuts'}
             </div>
-            {[
-              { type: 'Column', name: 'users.email', path: '/analyze', desc: 'PostgreSQL VARCHAR(255)' },
-              { type: 'Model', name: 'User.email', path: '/graph', desc: 'SQLAlchemy Column in backend/models.py' },
-              { type: 'Schema', name: 'UserResponse.email', path: '/impact', desc: 'Pydantic BaseModel in backend/schemas.py' },
-              { type: 'Endpoint', name: 'GET /users/{id}', path: '/risk', desc: 'FastAPI Public Route in backend/routes.py' },
-            ].map((item, idx) => (
+            {(telemetry?.unified?.application_dependencies?.length
+              ? telemetry.unified.application_dependencies.slice(0, 5).map((dep) => ({
+                  type: dep.type === 'orm_model' ? 'Model' : dep.type === 'pydantic_schema' ? 'Schema' : 'Endpoint',
+                  name: dep.name,
+                  path: dep.type === 'fastapi_route' ? '/risk' : dep.type === 'pydantic_schema' ? '/impact' : '/graph',
+                  desc: `${dep.file}${dep.line ? `:${dep.line}` : ''}`,
+                }))
+              : (schemaMetadata?.tables?.length
+                  ? schemaMetadata.tables.slice(0, 4).map((t) => ({
+                      type: 'Table',
+                      name: `${schemaMetadata.schema_name}.${t.name}`,
+                      path: '/scanner',
+                      desc: `${t.columns.length} columns • ${t.indexes?.length ?? 0} indexes`,
+                    }))
+                  : [
+                      { type: 'Target', name: activeTarget.changedObject, path: '/analyze', desc: activeTarget.sql || 'Analyze DDL mutation' },
+                      { type: 'Scanner', name: hasDb ? `${dbConfig.database}:${dbConfig.port}` : 'Connect PostgreSQL', path: '/scanner', desc: 'Inspect live tables, columns & indexes' },
+                      { type: 'Graph', name: 'Lineage Graph', path: '/graph', desc: 'Inspect AST SQL -> ORM -> API edges' },
+                      { type: 'Risk', name: 'Risk Cockpit', path: '/risk', desc: 'Review 0.0–10.0 impact × likelihood score' },
+                    ])
+            )
+              .filter(
+                (item) =>
+                  !searchQuery.trim() ||
+                  item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                  item.desc.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                  item.type.toLowerCase().includes(searchQuery.toLowerCase())
+              )
+              .map((item, idx) => (
               <div
                 key={idx}
                 onClick={() => {
@@ -533,18 +688,19 @@ export const DashboardLayout: React.FC = () => {
             <div className="space-y-2 text-xs">
               <div className="flex justify-between py-2 border-b border-gray-100">
                 <span className="text-slate-500">Connected Database:</span>
-                <span className="font-mono font-medium text-slate-800">PostgreSQL 16.2 AST</span>
-              </div>
-              <div className="flex justify-between py-2 border-b border-gray-100">
-                <span className="text-slate-500">Active Workspace:</span>
-                <span className="font-medium text-slate-800">ecommerce_prod</span>
-              </div>
-              <div className="flex justify-between py-2 border-b border-gray-100">
-                <span className="text-slate-500">Security Clearance:</span>
-                <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Enterprise Verified
+                <span className="font-mono font-medium text-slate-800">
+                  {hasDb ? `${dbConfig.host}:${dbConfig.port}/${dbConfig.database}` : 'Not configured (open Scanner)'}
                 </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-gray-100">
+                <span className="text-slate-500">Active Source:</span>
+                <span className="font-medium text-slate-800">
+                  {activeSource ? activeSource.name : 'Default Sample App'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2 border-b border-gray-100">
+                <span className="text-slate-500">Active Target:</span>
+                <span className="font-mono font-medium text-emerald-700">{activeTarget.changedObject}</span>
               </div>
             </div>
           </div>

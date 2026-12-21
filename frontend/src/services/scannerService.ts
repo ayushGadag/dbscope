@@ -1,5 +1,10 @@
 import { requestJson } from './api';
-import type { DatabaseConfig } from '../types';
+import type {
+  DatabaseConfig,
+  RiskAssessment,
+  SchemaMetadata,
+  UnifiedAnalysisResult,
+} from '../types';
 
 interface TestConnectionResult {
   success: boolean;
@@ -12,6 +17,7 @@ interface ScanDatabaseResult {
   tablesCount: number;
   columnsCount: number;
   message: string;
+  schemaData?: SchemaMetadata;
 }
 
 interface ZipUploadResult {
@@ -30,6 +36,14 @@ interface GitHubScanResult {
   message?: string;
 }
 
+export interface ActiveTelemetrySnapshot {
+  sql: string;
+  changedObject: string;
+  unified?: UnifiedAnalysisResult;
+  risk?: RiskAssessment;
+  updatedAt?: string;
+}
+
 const DEFAULT_DB_CONFIG: DatabaseConfig = {
   type: 'PostgreSQL',
   host: '',
@@ -43,8 +57,127 @@ let _sessionDbConfig: DatabaseConfig = { ...DEFAULT_DB_CONFIG };
 
 const DB_CONFIG_KEY = 'dbscope_active_db_config';
 const SOURCE_KEY = 'dbscope_active_source';
+const ANALYSIS_TARGET_KEY = 'dbscope_active_analysis_target';
+const SCHEMA_METADATA_KEY = 'dbscope_active_schema_metadata';
+const TELEMETRY_KEY = 'dbscope_active_telemetry';
+
+export const DBSCOPE_STATE_EVENT = 'dbscope:state-changed';
+
+function emitStateChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DBSCOPE_STATE_EVENT));
+  }
+}
+
+export interface ActiveAnalysisTarget {
+  sql?: string;
+  changedObject: string;
+}
+
+const DEFAULT_ANALYSIS_TARGET: ActiveAnalysisTarget = {
+  sql: 'ALTER TABLE users DROP COLUMN email;',
+  changedObject: 'users.email',
+};
+
+let _sessionAnalysisTarget: ActiveAnalysisTarget = { ...DEFAULT_ANALYSIS_TARGET };
 
 export const scannerService = {
+  /**
+   * Get cached PostgreSQL schema metadata inspected in this session.
+   */
+  getActiveSchemaMetadata(): SchemaMetadata | null {
+    try {
+      const stored = sessionStorage.getItem(SCHEMA_METADATA_KEY);
+      if (stored) {
+        return JSON.parse(stored) as SchemaMetadata;
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    return null;
+  },
+
+  /**
+   * Persist inspected PostgreSQL schema metadata for this session.
+   */
+  saveActiveSchemaMetadata(metadata: SchemaMetadata | null): void {
+    try {
+      if (metadata) {
+        sessionStorage.setItem(SCHEMA_METADATA_KEY, JSON.stringify(metadata));
+      } else {
+        sessionStorage.removeItem(SCHEMA_METADATA_KEY);
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    emitStateChanged();
+  },
+
+  /**
+   * Get cached analysis & risk telemetry for the current session.
+   */
+  getActiveTelemetry(): ActiveTelemetrySnapshot | null {
+    try {
+      const stored = sessionStorage.getItem(TELEMETRY_KEY);
+      if (stored) {
+        return JSON.parse(stored) as ActiveTelemetrySnapshot;
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    return null;
+  },
+
+  /**
+   * Save active analysis & risk telemetry for cross-page display.
+   */
+  saveActiveTelemetry(snapshot: ActiveTelemetrySnapshot | null): void {
+    try {
+      if (snapshot) {
+        sessionStorage.setItem(TELEMETRY_KEY, JSON.stringify(snapshot));
+      } else {
+        sessionStorage.removeItem(TELEMETRY_KEY);
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    emitStateChanged();
+  },
+
+  /**
+   * Get the active migration SQL and changed database object for cross-page analysis.
+   */
+  getActiveAnalysisTarget(): ActiveAnalysisTarget {
+    try {
+      const stored = sessionStorage.getItem(ANALYSIS_TARGET_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && typeof parsed.changedObject === 'string' && parsed.changedObject.trim()) {
+          return {
+            sql: typeof parsed.sql === 'string' ? parsed.sql : undefined,
+            changedObject: parsed.changedObject,
+          };
+        }
+      }
+    } catch {
+      // sessionStorage unavailable
+    }
+    return { ..._sessionAnalysisTarget };
+  },
+
+  /**
+   * Persist the active migration SQL and changed database object across pages.
+   */
+  saveActiveAnalysisTarget(target: ActiveAnalysisTarget): void {
+    _sessionAnalysisTarget = { ...target };
+    try {
+      sessionStorage.setItem(ANALYSIS_TARGET_KEY, JSON.stringify(_sessionAnalysisTarget));
+    } catch {
+      // sessionStorage unavailable
+    }
+    emitStateChanged();
+  },
+
   /**
    * Get current active database configuration, persisting in session memory.
    * Security: Database passwords are never retrieved from or stored in localStorage.
@@ -85,6 +218,7 @@ export const scannerService = {
     } catch {
       // localStorage unavailable
     }
+    emitStateChanged();
   },
 
   /**
@@ -115,11 +249,12 @@ export const scannerService = {
     } catch {
       // localStorage unavailable
     }
+    emitStateChanged();
   },
 
   /**
    * Test PostgreSQL connection in strict read-only mode.
-   * Calls backend POST /api/metadata/test-connection with clean fallback if offline.
+   * Calls backend POST /api/metadata/test-connection.
    */
   async testDatabaseConnection(config: DatabaseConfig): Promise<TestConnectionResult> {
     this.saveActiveDbConfig(config);
@@ -160,11 +295,10 @@ export const scannerService = {
     }
 
     if (res.isBackendOffline) {
-      // Fallback demo mode when backend server is not running
       return {
-        success: true,
-        message: 'Connection successful (Demo Mode)',
-        details: `Connected to reference PostgreSQL at ${config.host}:${config.port}/${config.database} (DBScope backend server offline; running in demo mode).`,
+        success: false,
+        message: 'Backend unavailable',
+        details: 'Unable to reach DBScope backend server. Ensure FastAPI is running on port 8000.',
       };
     }
 
@@ -181,6 +315,15 @@ export const scannerService = {
    */
   async scanDatabaseSchema(config: DatabaseConfig): Promise<ScanDatabaseResult> {
     this.saveActiveDbConfig(config);
+    if (!config.host || !config.database) {
+      return {
+        success: false,
+        tablesCount: 0,
+        columnsCount: 0,
+        message: 'Database host and database name are required for catalog inspection.',
+      };
+    }
+
     const payload = {
       host: config.host,
       port: config.port,
@@ -190,36 +333,34 @@ export const scannerService = {
       schema_name: 'public',
     };
 
-    const res = await requestJson<{
-      tables: Array<{ name: string; columns: Array<{ name: string }> }>;
-      schema_name: string;
-      total_tables: number;
-      total_columns: number;
-    }>('/api/metadata/inspect', {
+    const res = await requestJson<SchemaMetadata>('/api/metadata/inspect', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
 
     if (res.ok && res.data) {
-      const tablesCount = res.data.total_tables || res.data.tables.length;
+      const tablesCount = res.data.total_tables ?? res.data.tables.length;
       const columnsCount =
-        res.data.total_columns ||
+        res.data.total_columns ??
         res.data.tables.reduce((acc, tbl) => acc + (tbl.columns?.length || 0), 0);
+
+      this.saveActiveSchemaMetadata(res.data);
 
       return {
         success: true,
         tablesCount,
         columnsCount,
+        schemaData: res.data,
         message: `Inspected PostgreSQL schema '${res.data.schema_name}' for ${config.database}. ${tablesCount} tables, ${columnsCount} columns detected.`,
       };
     }
 
     if (res.isBackendOffline) {
       return {
-        success: true,
-        tablesCount: 18,
-        columnsCount: 142,
-        message: `Inspected PostgreSQL schema 'public' for ${config.database} (Demo Reference). 18 tables, 142 columns detected.`,
+        success: false,
+        tablesCount: 0,
+        columnsCount: 0,
+        message: 'Unable to reach DBScope backend server. Ensure FastAPI is running on port 8000.',
       };
     }
 
@@ -265,11 +406,11 @@ export const scannerService = {
 
     if (res.isBackendOffline) {
       return {
-        success: true,
+        success: false,
         filename: file.name,
         size: `${sizeMb} MB`,
-        status: 'Staged for Analysis (Demo Mode)',
-        message: `Local file staged: ${file.name}`,
+        status: 'Backend Offline',
+        message: 'Unable to reach DBScope backend server to upload and stage ZIP archive.',
       };
     }
 
@@ -302,6 +443,7 @@ export const scannerService = {
     });
 
     if (res.ok && res.data) {
+      this.saveActiveSource({ name: res.data.repo_name, size: `${res.data.files_count} Python files` });
       return {
         success: true,
         repoName: res.data.repo_name,
@@ -312,23 +454,12 @@ export const scannerService = {
     }
 
     if (res.isBackendOffline) {
-      if (!trimmed.startsWith('https://github.com/')) {
-        return {
-          success: false,
-          repoName: '',
-          branch: '',
-          status: 'Invalid URL',
-          message: 'Please provide a valid GitHub repository URL (e.g. https://github.com/example/ecommerce-demo).',
-        };
-      }
-      const pathParts = trimmed.replace('https://github.com/', '').split('/');
-      const repoName = pathParts.slice(0, 2).join('/');
       return {
-        success: true,
-        repoName: repoName || 'example/ecommerce-demo',
-        branch: 'main',
-        status: 'Repository Linked (Demo Mode)',
-        message: `Demo reference linked for ${repoName}`,
+        success: false,
+        repoName: '',
+        branch: '',
+        status: 'Backend Offline',
+        message: 'Unable to reach DBScope backend server to scan GitHub repository.',
       };
     }
 

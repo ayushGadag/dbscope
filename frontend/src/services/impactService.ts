@@ -1,23 +1,23 @@
 import { requestJson } from './api';
-import { mockImpactResult } from '../mock/impact';
 import type { DatabaseConfig, ImpactComponent, ImpactResult } from '../types';
 
 export const impactService = {
   /**
-   * Perform database change impact analysis.
-   * Calls real backend POST /api/impact/analyze with fallback to mock data if offline.
+   * Perform database change impact analysis via backend POST /api/impact/analyze.
    */
   async getImpactAnalysis(
     changedObject: string = 'users.email',
-    dbConfig?: DatabaseConfig
+    dbConfig?: DatabaseConfig,
+    sql?: string
   ): Promise<ImpactResult> {
     const payload = {
       changed_object: changedObject,
+      sql: sql && sql.trim() ? sql.trim() : undefined,
       host: dbConfig?.host,
       port: dbConfig?.port,
       database: dbConfig?.database,
       username: dbConfig?.username,
-      password: dbConfig?.password && !dbConfig.password.startsWith('••••') ? dbConfig.password : undefined,
+      password: dbConfig?.password && !dbConfig.password.startsWith('•') ? dbConfig.password : undefined,
     };
 
     const res = await requestJson<{
@@ -26,6 +26,9 @@ export const impactService = {
       changed_object: string;
       table: string;
       column?: string;
+      affected_tables?: string[];
+      affected_columns?: string[];
+      impact_categories?: string[];
       dependency_count: number;
       explanation: string;
       dependencies: Array<{
@@ -42,6 +45,7 @@ export const impactService = {
     });
 
     if (res.ok && res.data) {
+      const op = (res.data.operation || '').toUpperCase();
       const deps = res.data.dependencies || [];
       const components: ImpactComponent[] = deps.map((d) => ({
         component: d.name,
@@ -49,20 +53,31 @@ export const impactService = {
         file: d.file || 'models.py',
         line: d.line || 1,
         relationship: d.relationship || d.description || 'Code reference binding',
-        severity: (d.type === 'fastapi_route' || d.type === 'orm_model' ? 'High' : 'Medium') as 'High' | 'Medium' | 'Low',
+        severity: (
+          op === 'ADD_COLUMN'
+            ? 'Low'
+            : d.type === 'fastapi_route' || d.type === 'orm_model'
+            ? 'High'
+            : 'Medium'
+        ) as 'High' | 'Medium' | 'Low',
       }));
 
       return {
         changed_object: res.data.changed_object || changedObject,
         affectedCount: res.data.dependency_count ?? components.length,
         components,
+        operation: res.data.operation,
+        explanation: res.data.explanation,
+        impactCategories: res.data.impact_categories || ['DATABASE'],
+        affectedTables: res.data.affected_tables || [],
+        affectedColumns: res.data.affected_columns || [],
       };
     }
 
-    // Fallback prototype mock data
-    return {
-      ...mockImpactResult,
-      changed_object: changedObject,
-    };
+    throw new Error(
+      res.isBackendOffline
+        ? 'Unable to connect to DBScope backend server. Ensure FastAPI is running on port 8000.'
+        : res.error || 'Failed to compute impact analysis.'
+    );
   },
 };

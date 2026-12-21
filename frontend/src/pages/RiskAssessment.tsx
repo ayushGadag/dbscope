@@ -18,25 +18,31 @@ export const RiskAssessment: React.FC = () => {
   const navigate = useNavigate();
   const [riskData, setRiskData] = useState<RiskType | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     const activeDb = scannerService.getActiveDbConfig();
+    const activeTarget = scannerService.getActiveAnalysisTarget();
     riskService
-      .getRiskAssessment('users.email', activeDb)
+      .getRiskAssessment(activeTarget.changedObject, activeDb, activeTarget.sql)
       .then((data) => {
         setRiskData(data);
         setLoading(false);
       })
-      .catch(() => {
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Failed to evaluate risk assessment.');
         setLoading(false);
       });
   }, []);
 
-  const isHigh = riskData?.riskLevel === 'HIGH';
+  const isCritical = riskData?.riskLevel === 'CRITICAL';
+  const isHigh = isCritical || riskData?.riskLevel === 'HIGH';
   const isMedium = riskData?.riskLevel === 'MEDIUM';
-  const score = riskData?.score ?? (isHigh ? 88 : isMedium ? 45 : 15);
-  const changedObj = riskData?.changed_object || 'users.email';
+  const score = riskData?.score ?? (isHigh ? 8.0 : isMedium ? 4.0 : 0.4);
+  const changedObj = riskData?.changed_object || scannerService.getActiveAnalysisTarget().changedObject;
+  const actionLabel = riskData?.action || (isHigh || isMedium ? 'REVIEW' : 'ALLOW');
 
   return (
     <div className="space-y-6">
@@ -56,8 +62,17 @@ export const RiskAssessment: React.FC = () => {
                 : 'bg-emerald-50 text-emerald-700 border-emerald-200'
             }`}
           >
-            {isHigh ? 'High Severity Gate' : isMedium ? 'Moderate Severity Gate' : 'Low Severity Gate'}
+            {isCritical
+              ? 'Critical Severity Gate'
+              : isHigh
+              ? 'High Severity Gate'
+              : isMedium
+              ? 'Moderate Severity Gate'
+              : 'Low Severity Gate'}
           </span>
+          {riskData?.operation && (
+            <Badge variant="info">{riskData.operation}</Badge>
+          )}
         </div>
 
         <Button
@@ -70,7 +85,11 @@ export const RiskAssessment: React.FC = () => {
         </Button>
       </div>
 
-      {loading && !riskData ? (
+      {error ? (
+        <div className="p-6 text-center text-rose-700 bg-rose-50 rounded-2xl border border-rose-200 text-xs">
+          {error}
+        </div>
+      ) : loading && !riskData ? (
         <div className="p-12 text-center text-slate-500 bg-white rounded-2xl border border-[#e2e7e2] flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
           <span className="text-xs">Evaluating risk model and downstream impact...</span>
@@ -94,9 +113,9 @@ export const RiskAssessment: React.FC = () => {
                         isHigh ? 'text-rose-600' : isMedium ? 'text-amber-600' : 'text-emerald-600'
                       }`}
                     >
-                      {score}
+                      {score.toFixed(1)}
                     </span>
-                    <span className="text-xs font-medium text-slate-400">/ 100</span>
+                    <span className="text-xs font-medium text-slate-400">/ 10</span>
                   </div>
 
                   <div className="space-y-1.5">
@@ -105,15 +124,25 @@ export const RiskAssessment: React.FC = () => {
                         className={`h-full rounded-full transition-all duration-700 shadow-2xs ${
                           isHigh ? 'bg-rose-500' : isMedium ? 'bg-amber-500' : 'bg-emerald-500'
                         }`}
-                        style={{ width: `${Math.max(5, Math.min(100, score))}%` }}
+                        style={{ width: `${Math.max(4, Math.min(100, (score / 10) * 100))}%` }}
                       />
                     </div>
                     <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                      <span>0 (Safe)</span>
-                      <span>50 (Moderate)</span>
-                      <span>100 (Critical)</span>
+                      <span>0.0 (Safe)</span>
+                      <span>5.0 (Moderate)</span>
+                      <span>10.0 (Critical)</span>
                     </div>
                   </div>
+
+                  {(riskData?.impactScore !== undefined || riskData?.likelihoodScore !== undefined) && (
+                    <div className="pt-2 border-t border-[#e2e7e2] text-[11px] font-mono text-slate-600 flex items-center justify-between">
+                      <span>
+                        ({riskData?.impactScore?.toFixed(1) ?? '—'}/5 Impact ×{' '}
+                        {riskData?.likelihoodScore?.toFixed(1) ?? '—'}/5 Likelihood) ÷ 2.5
+                      </span>
+                      <span className="font-bold text-slate-900">Gate: {actionLabel}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Recommendation & Gate Verdict (8 cols) */}
@@ -133,11 +162,13 @@ export const RiskAssessment: React.FC = () => {
                           : 'text-emerald-700'
                       }`}
                     >
-                      {isHigh
-                        ? 'Decision Gate Verdict: Action Required'
+                      {isCritical
+                        ? `Decision Gate (${actionLabel}): Critical Action Required`
+                        : isHigh
+                        ? `Decision Gate (${actionLabel}): Action Required`
                         : isMedium
-                        ? 'Decision Gate Verdict: Review Advisory'
-                        : 'Decision Gate Verdict: Safe to Deploy'}
+                        ? `Decision Gate (${actionLabel}): Review Advisory`
+                        : `Decision Gate (${actionLabel}): Safe to Deploy`}
                     </span>
                   </div>
 
@@ -240,6 +271,19 @@ export const RiskAssessment: React.FC = () => {
               )}
             </div>
           </div>
+
+          {riskData?.limitations && riskData.limitations.length > 0 && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-1">
+              <div className="font-semibold text-slate-800 uppercase tracking-wider text-[10px] font-mono">
+                Static Analysis Scope & Limitations
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                {riskData.limitations.map((lim, i) => (
+                  <li key={i}>{lim}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </div>

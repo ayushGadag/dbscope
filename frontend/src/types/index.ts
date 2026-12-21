@@ -82,6 +82,10 @@ export interface DependencyGraphData {
   changed_object: string;
   nodes: DependencyNode[];
   edges: DependencyEdge[];
+  summary?: {
+    total_nodes: number;
+    total_edges: number;
+  };
 }
 
 export interface DependencyItem {
@@ -133,6 +137,11 @@ export interface ImpactResult {
   changed_object: string;
   affectedCount: number;
   components: ImpactComponent[];
+  operation?: string;
+  explanation?: string;
+  impactCategories?: string[];
+  affectedTables?: string[];
+  affectedColumns?: string[];
 }
 
 export interface RiskEvidence {
@@ -143,11 +152,23 @@ export interface RiskEvidence {
 
 export interface RiskAssessment {
   changed_object: string;
-  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  /** Canonical DBScope risk score on the 0.0–10.0 scale (e.g. 8.0) */
   score: number;
   factors: string[];
   evidence: RiskEvidence[];
   recommendation: string;
+  impactScore?: number;
+  likelihoodScore?: number;
+  /** Canonical DBScope risk score on the 0.0–10.0 scale (e.g. 8.0) */
+  rawScore?: number;
+  reasons?: string[];
+  action?: string;
+  affectedLayers?: string[];
+  operation?: string;
+  impactFactors?: string[];
+  likelihoodFactors?: string[];
+  limitations?: string[];
 }
 
 export interface PlanStep {
@@ -171,7 +192,49 @@ export interface Report {
   proposedMigration: string;
   timestamp: string;
   dependenciesCount: number;
-  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
   planStepsCount: number;
   summary: string;
+}
+
+export interface SchemaColumnMetadata {
+  name: string;
+  data_type: string;
+  is_nullable: boolean;
+  is_primary_key: boolean;
+}
+
+export interface SchemaForeignKeyMetadata {
+  column: string;
+  foreign_table: string;
+  foreign_column: string;
+  constraint_name?: string | null;
+}
+
+export interface SchemaConstraintMetadata {
+  name: string;
+  type: string;
+  column?: string | null;
+}
+
+export interface SchemaIndexMetadata {
+  name: string;
+  table: string;
+  definition: string;
+}
+
+export interface SchemaTableMetadata {
+  name: string;
+  columns: SchemaColumnMetadata[];
+  foreign_keys: SchemaForeignKeyMetadata[];
+  constraints: SchemaConstraintMetadata[];
+  indexes: SchemaIndexMetadata[];
+}
+
+export interface SchemaMetadata {
+  tables: SchemaTableMetadata[];
+  schema_name: string;
+  schemas: string[];
+  total_tables: number;
+  total_columns: number;
 }

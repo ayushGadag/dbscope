@@ -1,6 +1,5 @@
 import { requestJson } from './api';
-import { mockAnalysisResults, mockMigrations } from '../mock/migrations';
-import { mockDependencyGraph } from '../mock/dependencies';
+import { mockMigrations } from '../mock/migrations';
 import type { DatabaseConfig, Migration, MigrationAnalysis, UnifiedAnalysisResult } from '../types';
 
 export const migrationService = {
@@ -10,8 +9,7 @@ export const migrationService = {
   },
 
   /**
-   * Analyze SQL migration statement.
-   * Calls real backend POST /api/migrations/analyze with fallback to mock parser if offline.
+   * Analyze SQL migration statement via backend POST /api/migrations/analyze.
    */
   async analyzeMigration(sql: string): Promise<MigrationAnalysis> {
     const trimmed = sql.trim();
@@ -64,78 +62,40 @@ export const migrationService = {
       };
     }
 
-    // Fallback: mock heuristics for offline/demo operation
-    if (mockAnalysisResults[trimmed]) {
-      return mockAnalysisResults[trimmed];
-    }
+    throw new Error(
+      res.isBackendOffline
+        ? 'Unable to connect to DBScope backend server. Ensure FastAPI is running on port 8000.'
+        : res.error || 'Migration analysis failed.'
+    );
+  },
 
-    const upper = trimmed.toUpperCase();
-    if (upper.includes('DROP COLUMN')) {
-      const match = trimmed.match(/ALTER\s+TABLE\s+([^\s]+)\s+DROP\s+COLUMN\s+([^\s;]+)/i);
-      const table = match ? match[1].replace(/[`"']/g, '') : 'users';
-      const col = match ? match[2].replace(/[`"']/g, '') : 'column_name';
-      return {
-        operation: 'DROP_COLUMN',
-        table,
-        column: col,
-        changed_object: `${table}.${col}`,
-        status: 'Detected',
-        message: `Destructive DROP COLUMN operation detected on table '${table}' (Demo Mode).`,
-      };
-    } else if (upper.includes('ADD COLUMN')) {
-      const match = trimmed.match(/ALTER\s+TABLE\s+([^\s]+)\s+ADD\s+COLUMN\s+([^\s]+)\s+([^;]+)/i);
-      const table = match ? match[1].replace(/[`"']/g, '') : 'users';
-      const col = match ? match[2].replace(/[`"']/g, '') : 'new_col';
-      const dataType = match ? match[3].trim() : 'VARCHAR';
-      return {
-        operation: 'ADD_COLUMN',
-        table,
-        column: col,
-        data_type: dataType,
-        changed_object: `${table}.${col}`,
-        status: 'Detected',
-        message: `Additive ADD COLUMN operation detected on table '${table}' (Demo Mode).`,
-      };
-    } else if (upper.includes('ALTER COLUMN')) {
-      const match = trimmed.match(/ALTER\s+TABLE\s+([^\s]+)\s+ALTER\s+COLUMN\s+([^\s]+)\s+([^;]+)/i);
-      const table = match ? match[1].replace(/[`"']/g, '') : 'users';
-      const col = match ? match[2].replace(/[`"']/g, '') : 'col';
-      return {
-        operation: 'ALTER_COLUMN',
-        table,
-        column: col,
-        clause: match ? match[3].trim() : 'TYPE BIGINT',
-        changed_object: `${table}.${col}`,
-        status: 'Detected',
-        message: `Modification of column '${col}' on table '${table}' (Demo Mode).`,
-      };
-    } else if (upper.includes('RENAME COLUMN')) {
-      const match = trimmed.match(/ALTER\s+TABLE\s+([^\s]+)\s+RENAME\s+COLUMN\s+([^\s]+)\s+TO\s+([^\s;]+)/i);
-      const table = match ? match[1].replace(/[`"']/g, '') : 'users';
-      return {
-        operation: 'RENAME_COLUMN',
-        table,
-        old_column: match ? match[2] : 'old_col',
-        new_column: match ? match[3] : 'new_col',
-        changed_object: `${table}.${match ? match[2] : 'col'}`,
-        status: 'Detected',
-        message: `Column rename operation detected on table '${table}' (Demo Mode).`,
-      };
+  getLastAnalyzedSql(): string | null {
+    try {
+      return localStorage.getItem('dbscope_last_analyzed_sql');
+    } catch {
+      return null;
     }
+  },
 
-    return {
-      operation: null,
-      status: 'Unsupported',
-      message: 'Unsupported migration operation. Supported in prototype: DROP COLUMN, ADD COLUMN, ALTER COLUMN, RENAME COLUMN.',
-    };
+  setLastAnalyzedSql(sql: string): void {
+    try {
+      if (sql && sql.trim()) {
+        localStorage.setItem('dbscope_last_analyzed_sql', sql.trim());
+      } else {
+        localStorage.removeItem('dbscope_last_analyzed_sql');
+      }
+    } catch {
+      // localStorage unavailable
+    }
   },
 
   /**
    * Perform unified multi-tier change analysis across DB catalog and application AST.
    */
   async analyzeUnified(sql: string, dbConfig?: DatabaseConfig): Promise<UnifiedAnalysisResult> {
+    const trimmed = sql.trim();
     const payload = {
-      sql: sql.trim(),
+      sql: trimmed,
       host: dbConfig?.host,
       port: dbConfig?.port,
       database: dbConfig?.database,
@@ -149,77 +109,14 @@ export const migrationService = {
     });
 
     if (res.ok && res.data) {
+      this.setLastAnalyzedSql(trimmed);
       return res.data;
     }
 
-    // Offline / Demo fallback
-    const parsed = await this.analyzeMigration(sql);
-    const changedObj = parsed.changed_object || 'users.email';
-    const isAdd = parsed.operation === 'ADD_COLUMN';
-
-    return {
-      migration: parsed,
-      database_verification: {
-        is_live_db: false,
-        table: parsed.table || 'users',
-        table_exists: true,
-        column: parsed.column || 'email',
-        column_exists: !isAdd,
-        data_type: parsed.data_type || 'VARCHAR(255)',
-        status: 'Reference Verified',
-        message: `Table '${parsed.table || 'users'}' verified against reference schema (Backend offline / Demo mode).`,
-      },
-      application_dependencies: isAdd
-        ? []
-        : [
-            {
-              name: 'User.email',
-              type: 'orm_model',
-              file: 'models.py',
-              line: 17,
-              relationship: 'Maps to users.email column',
-              description: 'SQLAlchemy Column attribute defined on class User',
-            },
-            {
-              name: 'UserResponse.email',
-              type: 'pydantic_schema',
-              file: 'schemas.py',
-              line: 12,
-              relationship: 'Serializes users.email attribute',
-              description: 'Pydantic BaseModel attribute used for serialization',
-            },
-            {
-              name: 'GET /users/{id}',
-              type: 'fastapi_route',
-              file: 'routes.py',
-              line: 12,
-              relationship: 'Declares response_model=UserResponse',
-              description: 'FastAPI route handler declaring response_model=UserResponse',
-            },
-          ],
-      potential_impact: {
-        severity: isAdd ? 'Low' : 'High',
-        summary: isAdd
-          ? `Additive column '${parsed.column}' has no existing application dependencies.`
-          : `Destructive DROP COLUMN operation affects 3 downstream application components.`,
-        affected_count: isAdd ? 0 : 3,
-        updates: {
-          orm_model: isAdd
-            ? `User.${parsed.column} may need to be added if queried.`
-            : `Remove User.email attribute from models.py`,
-          pydantic_schema: isAdd
-            ? `Add ${parsed.column} to UserResponse if exposed through the API.`
-            : `Remove email field or mark Optional in schemas.py`,
-          fastapi_route: isAdd
-            ? 'No current endpoint dependency detected.'
-            : 'Update GET /users/{id} API response contract.',
-        },
-      },
-      graph: {
-        ...mockDependencyGraph,
-        changed_object: changedObj,
-      },
-      is_live_db: false,
-    };
+    throw new Error(
+      res.isBackendOffline
+        ? 'Unable to connect to DBScope backend server. Ensure FastAPI is running on port 8000.'
+        : res.error || 'Unified migration analysis failed.'
+    );
   },
 };

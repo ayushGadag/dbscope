@@ -3,6 +3,9 @@ Unit & integration tests for Feature 2: PostgreSQL Schema / Metadata Analyzer.
 Tests metadata transformation, password sanitization, connection error handling, and API.
 """
 
+import sys
+from types import ModuleType
+from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
@@ -212,6 +215,39 @@ class TestPostgresMetadataService:
         assert secret_pass not in error_message
         # Ensure masked version is present
         assert "admin:****@nonexistent-host.local" in error_message
+
+    def test_psycopg2_driver_path_supported(self):
+        """Verify psycopg2 driver path for test_connection and inspect_schema."""
+        mock_psycopg2 = ModuleType("psycopg2")
+        mock_extras = ModuleType("psycopg2.extras")
+        mock_extras.DictCursor = object()
+        mock_psycopg2.extras = mock_extras
+
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        mock_psycopg2.connect = MagicMock(return_value=mock_conn)
+
+        # Sequence of fetchone/fetchall calls for test_connection then inspect_schema
+        mock_cur.fetchone.return_value = ("PostgreSQL 16.0 on x86_64",)
+        mock_cur.fetchall.side_effect = [
+            [{"table_name": "users", "column_name": "id", "data_type": "integer", "is_nullable": "NO", "ordinal_position": 1}],
+            [{"table_name": "users", "column_name": "id"}],
+            [],
+            [{"table_name": "users", "constraint_name": "users_pkey", "constraint_type": "PRIMARY KEY", "column_name": "id"}],
+            [{"table_name": "users", "index_name": "users_pkey", "index_def": "CREATE UNIQUE INDEX users_pkey ON public.users (id)"}],
+            [{"schema_name": "public"}],
+        ]
+
+        with patch.dict(sys.modules, {"psycopg2": mock_psycopg2, "psycopg2.extras": mock_extras}):
+            service = PostgresMetadataService("postgresql://user:pass@localhost:5432/testdb")
+            conn_res = service.test_connection()
+            schema_res = service.inspect_schema("public")
+
+        assert conn_res["success"] is True
+        assert conn_res["database"] == "testdb"
+        assert schema_res["total_tables"] == 1
+        assert schema_res["tables"][0]["indexes"][0]["name"] == "users_pkey"
 
 
 class TestMetadataAPI:
