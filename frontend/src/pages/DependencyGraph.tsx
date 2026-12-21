@@ -27,10 +27,10 @@ import {
   Table as TableIcon,
   Columns,
   ShieldAlert,
-  RefreshCw,
 } from 'lucide-react';
 import { dependencyService } from '../services/dependencyService';
 import { scannerService } from '../services/scannerService';
+import { migrationService } from '../services/migrationService';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 
@@ -277,129 +277,115 @@ const GraphCanvas: React.FC<{
 
 export const DependencyGraph: React.FC = () => {
   const navigate = useNavigate();
-  const [targetObject, setTargetObject] = useState<string>(() => scannerService.getActiveAnalysisTarget().changedObject);
   const [currentNodes, setCurrentNodes] = useState<Node<DependencyNodeData>[]>([]);
   const [currentEdges, setCurrentEdges] = useState<Edge[]>([]);
   const [selectedNode, setSelectedNode] = useState<Node<DependencyNodeData> | null>(null);
-  const [graphSummary, setGraphSummary] = useState<{ total_nodes: number; total_edges: number } | null>(null);
-  const [operationType, setOperationType] = useState<string | undefined>(() => {
-    const t = scannerService.getActiveTelemetry();
-    return t?.unified?.migration?.operation || t?.risk?.operation;
-  });
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [activeTarget, setActiveTarget] = useState<string>(() => migrationService.getLastTargetObject());
+  const [activeSql, setActiveSql] = useState<string | null>(() => migrationService.getLastAnalyzedSql());
+  const [loadingGraph, setLoadingGraph] = useState<boolean>(true);
 
-  useEffect(() => {
+  const loadGraph = useCallback((target: string, sql?: string | null) => {
+    setLoadingGraph(true);
     const activeDb = scannerService.getActiveDbConfig();
-    const activeTarget = scannerService.getActiveAnalysisTarget();
-    const telemetry = scannerService.getActiveTelemetry();
-    setTargetObject(activeTarget.changedObject);
-    setOperationType(telemetry?.unified?.migration?.operation || telemetry?.risk?.operation);
-    setLoading(true);
-    setError(null);
-    dependencyService
-      .getDependencyGraph(activeTarget.changedObject, activeDb, activeTarget.sql)
-      .then((res) => {
-        if (res && res.nodes) {
-          if (res.changed_object) {
-            setTargetObject(res.changed_object);
-          }
-          if (res.summary) {
-            setGraphSummary(res.summary);
-          } else {
-            setGraphSummary({ total_nodes: res.nodes.length, total_edges: res.edges.length });
-          }
-          const mappedNodes: Node<DependencyNodeData>[] = res.nodes.map((n, idx) => {
-            const typeLower = (n.type || '').toLowerCase();
-            return {
-              id: n.id,
-              type: 'dependencyNode',
-              position: { x: n.x ?? 40 + idx * 240, y: n.y ?? 200 },
-              data: {
-                label: n.label,
-                category:
-                  n.category ||
-                  (typeLower === 'database'
-                    ? 'Database'
-                    : typeLower === 'table'
-                    ? 'Table'
-                    : typeLower === 'column'
-                    ? 'Column'
-                    : typeLower === 'orm_model'
-                    ? 'ORM Model'
-                    : typeLower === 'pydantic_schema'
-                    ? 'Pydantic Schema'
-                    : 'FastAPI Route'),
-                source: n.source || (n.file ? `${n.file}:${n.line}` : ''),
-                relationship: n.relationship || n.description || '',
-                accentColor: '#0ea5e9',
-              },
-            };
-          });
-
-          const mappedEdges: Edge[] = res.edges.map((e) => ({
-            id: e.id,
-            source: e.source,
-            target: e.target,
-            style: { stroke: '#64748b', strokeWidth: 1.5 },
-          }));
-
-          setCurrentNodes(mappedNodes);
-          setCurrentEdges(mappedEdges);
-          const defaultTarget =
-            mappedNodes.find((n) => n.data.category === 'ORM Model') || mappedNodes[0];
-          setSelectedNode(defaultTarget || null);
+    dependencyService.getDependencyGraph(target, activeDb, sql || undefined).then((res) => {
+      setLoadingGraph(false);
+      if (res && res.nodes) {
+        if (res.changed_object) {
+          setActiveTarget(res.changed_object);
+          migrationService.setLastTargetObject(res.changed_object);
         }
-        setLoading(false);
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to load dependency graph.');
-        setLoading(false);
-      });
+        const mappedNodes: Node<DependencyNodeData>[] = res.nodes.map((n, idx) => {
+          const typeLower = (n.type || '').toLowerCase();
+          return {
+            id: n.id,
+            type: 'dependencyNode',
+            position: { x: n.x ?? 40 + idx * 240, y: n.y ?? 200 },
+            data: {
+              label: n.label,
+              category:
+                n.category ||
+                (typeLower === 'database'
+                  ? 'Database'
+                  : typeLower === 'table'
+                  ? 'Table'
+                  : typeLower === 'column'
+                  ? 'Column'
+                  : typeLower === 'orm_model'
+                  ? 'ORM Model'
+                  : typeLower === 'pydantic_schema'
+                  ? 'Pydantic Schema'
+                  : 'FastAPI Route'),
+              source: n.source || (n.file ? `${n.file}:${n.line}` : ''),
+              relationship: n.relationship || n.description || '',
+              accentColor: '#0ea5e9',
+            },
+          };
+        });
+
+        const mappedEdges: Edge[] = res.edges.map((e) => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          style: { stroke: '#64748b', strokeWidth: 1.5 },
+        }));
+
+        setCurrentNodes(mappedNodes);
+        setCurrentEdges(mappedEdges);
+        const defaultTarget =
+          mappedNodes.find((n) => n.data.category === 'ORM Model') || mappedNodes[0];
+        setSelectedNode(defaultTarget || null);
+      }
+    }).catch(() => {
+      setLoadingGraph(false);
+    });
   }, []);
 
-  const isAdditiveOp = operationType?.toUpperCase().includes('ADD');
+  useEffect(() => {
+    const target = migrationService.getLastTargetObject();
+    const sql = migrationService.getLastAnalyzedSql();
+    setActiveTarget(target);
+    setActiveSql(sql);
+    loadGraph(target, sql);
+  }, [loadGraph]);
 
   return (
     <div className="space-y-6">
       {/* Graph Action Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-slate-700">Lineage Focus:</span>
           <span className="text-xs font-mono px-3 py-1 bg-white border border-[#e2e7e2] text-slate-900 rounded-full shadow-2xs font-semibold">
-            {targetObject}
+            {activeTarget}
           </span>
-          {graphSummary && (
-            <span className="text-[11px] font-mono px-2.5 py-0.5 bg-slate-100 text-slate-600 rounded-full border border-slate-200">
-              {graphSummary.total_nodes} nodes • {graphSummary.total_edges} edges
+          {activeSql && (
+            <span className="text-[11px] font-mono text-slate-500 bg-gray-100 px-2.5 py-0.5 rounded-full border border-gray-200 truncate max-w-xs" title={activeSql}>
+              {activeSql}
             </span>
           )}
-          {operationType && (
-            <Badge variant={isAdditiveOp ? 'success' : 'warning'}>{operationType}</Badge>
-          )}
-          {loading && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              Building AST graph...
+          {loadingGraph && (
+            <span className="text-xs text-slate-400 italic flex items-center gap-1">
+              Loading lineage...
             </span>
           )}
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-          onClick={() => navigate('/impact')}
-        >
-          View Impact Matrix
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => navigate('/analyze')}
+          >
+            Change DDL
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+            onClick={() => navigate('/impact')}
+          >
+            View Impact Matrix
+          </Button>
+        </div>
       </div>
-
-      {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
 
       {/* Main Graph Grid (9 cols canvas, 3 cols inspector) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
@@ -460,38 +446,18 @@ export const DependencyGraph: React.FC = () => {
                     </div>
                   )}
 
-                  <div
-                    className={`p-3.5 rounded-lg border space-y-1 text-xs ${
-                      isAdditiveOp
-                        ? 'bg-emerald-50 border-emerald-200'
-                        : 'bg-amber-50 border-amber-200'
-                    }`}
-                  >
-                    <div
-                      className={`flex items-center gap-1.5 font-semibold ${
-                        isAdditiveOp ? 'text-emerald-900' : 'text-amber-900'
-                      }`}
-                    >
-                      <ShieldAlert
-                        className={`w-3.5 h-3.5 ${
-                          isAdditiveOp ? 'text-emerald-600' : 'text-amber-600'
-                        }`}
-                      />
+                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 space-y-1 text-xs">
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
                       <span>Impact Notice</span>
                     </div>
-                    <p
-                      className={`text-[11px] leading-relaxed ${
-                        isAdditiveOp ? 'text-emerald-800' : 'text-amber-800'
-                      }`}
-                    >
-                      {isAdditiveOp
-                        ? `Additive change (${operationType}). Existing consumers remain backward-compatible unless strict validation requires the new field.`
-                        : selectedNode.data.category === 'FastAPI Route'
-                        ? 'Public contract affected. Response serialization or request validation may fail if target column is removed or altered.'
+                    <p className="text-amber-800 text-[11px] leading-relaxed">
+                      {selectedNode.data.category === 'FastAPI Route'
+                        ? 'Public contract broken. Response serialization fails with missing attribute.'
                         : selectedNode.data.category === 'ORM Model'
-                        ? 'SQLAlchemy model mapping affected. Queries referencing this attribute will fail without code alignment.'
+                        ? 'Python model binding broken. Query compilation fails with AttributeError.'
                         : selectedNode.data.category === 'Pydantic Schema'
-                        ? 'Pydantic schema binding affected. Serialization or validation models must stay aligned with database schema.'
+                        ? 'DTO validation failure. Model fields cannot serialize target attribute.'
                         : 'Underlying database schema modification point.'}
                     </p>
                   </div>

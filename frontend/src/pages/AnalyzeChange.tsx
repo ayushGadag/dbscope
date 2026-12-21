@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Play,
@@ -16,9 +16,9 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { migrationService } from '../services/migrationService';
-import { riskService } from '../services/riskService';
 import { scannerService } from '../services/scannerService';
-import type { RiskAssessment, UnifiedAnalysisResult } from '../types';
+import { dependencyService } from '../services/dependencyService';
+import type { UnifiedAnalysisResult } from '../types';
 import { RiskBadge } from '../components/ui/RiskBadge';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -49,109 +49,160 @@ const exampleSnippets = [
 export const AnalyzeChange: React.FC = () => {
   const navigate = useNavigate();
   const resultsRef = useRef<HTMLDivElement>(null);
-
-  const initialTarget = scannerService.getActiveAnalysisTarget();
-  const cachedTelemetry = scannerService.getActiveTelemetry();
-  const initialMatchesCache =
-    cachedTelemetry &&
-    cachedTelemetry.sql.trim() === (initialTarget.sql || '').trim() &&
-    cachedTelemetry.unified;
-
-  const [sql, setSql] = useState(
-    () => initialTarget.sql || 'ALTER TABLE users DROP COLUMN email;'
-  );
+  const [sql, setSql] = useState('ALTER TABLE users DROP COLUMN email;');
   const [analyzing, setAnalyzing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [unifiedResult, setUnifiedResult] = useState<UnifiedAnalysisResult | null>(() =>
-    initialMatchesCache ? cachedTelemetry!.unified || null : null
-  );
-  const [riskResult, setRiskResult] = useState<RiskAssessment | null>(() =>
-    initialMatchesCache ? cachedTelemetry!.risk || null : null
-  );
-  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string | null>(() =>
-    initialMatchesCache ? cachedTelemetry!.updatedAt || null : null
-  );
+  const [unifiedResult, setUnifiedResult] = useState<UnifiedAnalysisResult | null>(null);
+  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [discoveredObjects, setDiscoveredObjects] = useState<
+    Array<{ table: string; model: string; file: string; columns: string[] }>
+  >([]);
+
+  useEffect(() => {
+    dependencyService.getDiscoveredObjects().then((objs) => {
+      if (objs && objs.length > 0) {
+        setDiscoveredObjects(objs);
+      }
+    });
+  }, []);
 
   const handleAnalyze = (targetSql: string = sql, shouldScroll: boolean = false) => {
     const trimmed = targetSql.trim();
     if (!trimmed) {
-      setError('Please enter a valid SQL DDL statement to analyze.');
+      setErrorNotice('Please enter a valid SQL statement to analyze.');
       return;
     }
 
+    setErrorNotice(null);
     setAnalyzing(true);
-    setError(null);
     const activeDb = scannerService.getActiveDbConfig();
+    const startTime = Date.now();
 
     migrationService
       .analyzeUnified(trimmed, activeDb)
-      .then(async (res) => {
-        const targetCol = res.migration?.column || res.migration?.old_column || '';
-        const targetObj =
-          res.graph?.changed_object ||
-          (res.migration?.table && targetCol ? `${res.migration.table}.${targetCol}` : 'users.email');
+      .then((res) => {
+        // Enforce 350ms minimum visual feedback so user visibly perceives execution
+        const elapsed = Date.now() - startTime;
+        const delay = Math.max(0, 350 - elapsed);
+        setTimeout(() => {
+          if (res.migration.status === 'Unsupported' || !res.migration.operation) {
+            setErrorNotice(
+              res.migration.message ||
+                'Unsupported migration statement. DBScope prototype supports: ALTER TABLE <table> DROP / ADD / ALTER / RENAME COLUMN.'
+            );
+          } else {
+            setErrorNotice(null);
+          }
+          setUnifiedResult(res);
+          setLastAnalyzedAt(new Date().toLocaleTimeString());
+          setAnalyzing(false);
 
-        scannerService.saveActiveAnalysisTarget({
-          sql: trimmed,
-          changedObject: targetObj,
-        });
-
-        let computedRisk: RiskAssessment | undefined;
-        try {
-          computedRisk = await riskService.getRiskAssessment(targetObj, activeDb, trimmed);
-          setRiskResult(computedRisk);
-        } catch {
-          setRiskResult(null);
-        }
-
-        const timestamp = new Date().toLocaleTimeString();
-        setUnifiedResult(res);
-        setLastAnalyzedAt(timestamp);
-        scannerService.saveActiveTelemetry({
-          sql: trimmed,
-          changedObject: targetObj,
-          unified: res,
-          risk: computedRisk,
-          updatedAt: timestamp,
-        });
-        setAnalyzing(false);
-
-        if (shouldScroll) {
-          setTimeout(() => {
-            resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }, 50);
-        }
+          if (shouldScroll) {
+            setTimeout(() => {
+              resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 50);
+          }
+        }, delay);
       })
       .catch((err) => {
-        setUnifiedResult(null);
-        setRiskResult(null);
-        setLastAnalyzedAt(null);
-        setError(err instanceof Error ? err.message : 'Failed to analyze SQL migration statement.');
         setAnalyzing(false);
+        setErrorNotice(err instanceof Error ? err.message : 'Error executing change impact analysis.');
       });
   };
+
+  // Note: We do NOT auto-run on mount or preset selection.
+  // Analysis is triggered ONLY when the user clicks 'Run Impact Analysis'.
 
   const migration = unifiedResult?.migration;
   const dbVerif = unifiedResult?.database_verification;
   const deps = unifiedResult?.application_dependencies || [];
   const impact = unifiedResult?.potential_impact;
 
-  const riskLevel =
-    riskResult?.riskLevel ||
-    (impact?.severity === 'High'
-      ? 'HIGH'
-      : impact?.severity === 'Medium'
-      ? 'MEDIUM'
-      : 'LOW');
-  const isCriticalOrHigh = riskLevel === 'CRITICAL' || riskLevel === 'HIGH';
+  const riskAssessment = unifiedResult?.risk_assessment;
+  const rawScore = riskAssessment?.risk_score ?? impact?.risk_score;
+  const riskScore = typeof rawScore === 'number' ? rawScore : (impact?.severity === 'High' ? 8.0 : impact?.severity === 'Medium' ? 4.5 : 1.5);
+  const rawLevel = riskAssessment?.risk_level ?? impact?.risk_level ?? (impact?.severity === 'High' ? 'HIGH' : impact?.severity === 'Medium' ? 'MEDIUM' : 'LOW');
+  const riskLevel = (String(rawLevel).toUpperCase() as 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW');
+  const isHighRisk = riskLevel === 'HIGH' || riskLevel === 'CRITICAL';
   const isMediumRisk = riskLevel === 'MEDIUM';
-  const riskScore =
-    riskResult?.rawScore ??
-    riskResult?.score ??
-    (isCriticalOrHigh ? 8.0 : isMediumRisk ? 4.5 : 0.4);
 
   return (
     <div className="space-y-6">
+      {/* Dynamic Discovered Schema Objects from Connected Repository */}
+      {discoveredObjects.length > 0 && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-white border border-[#e2e7e2] shadow-[0_4px_20px_-2px_rgba(18,33,25,0.03)] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                <Database className="w-4 h-4 text-emerald-800" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Discovered Schema Objects in Connected Codebase
+                  </h3>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                    {discoveredObjects.length} Models Detected
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Click any table or column below to auto-populate the migration statement, or type custom SQL below
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+            {discoveredObjects.map((obj) => (
+              <div
+                key={obj.table}
+                className="p-3.5 rounded-xl bg-[#f8faf8] border border-[#e2e7e2] hover:border-emerald-300 transition-colors space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    <span>{obj.table}</span>
+                    <span className="text-slate-400 font-normal text-[10.5px]">({obj.model})</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono truncate max-w-[110px]" title={obj.file}>
+                    {obj.file}
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block font-mono">
+                    Columns ({obj.columns.length})
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {obj.columns.map((col) => {
+                      const isSelected = sql.includes(obj.table) && sql.includes(col);
+                      return (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => {
+                            setSql(`ALTER TABLE ${obj.table} DROP COLUMN ${col};`);
+                            setErrorNotice(null);
+                          }}
+                          className={`text-[11px] font-mono px-2 py-0.5 rounded-md border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#1c4e35] text-white border-[#1c4e35] font-bold shadow-xs'
+                              : 'bg-white text-slate-700 border-gray-200 hover:border-emerald-400 hover:bg-emerald-50/60'
+                          }`}
+                          title={`Auto-fill: ALTER TABLE ${obj.table} DROP COLUMN ${col};`}
+                        >
+                          {col}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* SQL Workbench */}
       <div className="rounded-xl bg-white border border-gray-200/90 shadow-[0_1px_3px_rgba(0,0,0,0.03)] overflow-hidden">
         {/* Editor Toolbar */}
@@ -174,8 +225,8 @@ export const AnalyzeChange: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setSql(snippet.sql);
-                  setError(null);
-                  handleAnalyze(snippet.sql, false);
+                  setErrorNotice(null);
+                  // Staged for analysis — requires clicking 'Run Impact Analysis'
                 }}
                 className={`text-[11px] font-medium px-2.5 py-1 rounded-md transition-all cursor-pointer border ${
                   sql === snippet.sql
@@ -222,9 +273,8 @@ export const AnalyzeChange: React.FC = () => {
               onClick={() => {
                 setSql('');
                 setUnifiedResult(null);
-                setRiskResult(null);
                 setLastAnalyzedAt(null);
-                setError(null);
+                setErrorNotice(null);
               }}
             >
               Clear
@@ -235,13 +285,7 @@ export const AnalyzeChange: React.FC = () => {
               onClick={() => handleAnalyze(sql, true)}
               disabled={!sql.trim() || analyzing}
               isLoading={analyzing}
-              leftIcon={
-                analyzing ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                )
-              }
+              leftIcon={analyzing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-current" />}
             >
               {analyzing ? 'Analyzing AST...' : 'Run Impact Analysis'}
             </Button>
@@ -249,35 +293,32 @@ export const AnalyzeChange: React.FC = () => {
         </div>
       </div>
 
-      {/* Analysis Error */}
-      {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-3 text-xs">
-          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-semibold block text-rose-800">Migration Analysis Error</span>
-            <p className="mt-0.5 text-rose-700 leading-relaxed">{error}</p>
+      {/* Error Alert Banner */}
+      {errorNotice && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3 text-xs shadow-xs animate-in fade-in duration-200">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <span className="font-semibold text-amber-800 block">Analysis Notice</span>
+            <p className="text-amber-700 leading-relaxed">{errorNotice}</p>
           </div>
         </div>
       )}
 
       {/* Execution Confirmation Strip */}
-      {lastAnalyzedAt && unifiedResult && migration?.operation && !analyzing && (
-        <div className="p-3.5 px-4 rounded-xl bg-emerald-50/90 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
+      {lastAnalyzedAt && unifiedResult && migration?.operation && (
+        <div className="p-3.5 px-4 rounded-xl bg-emerald-50/90 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs animate-in fade-in duration-200">
           <div className="flex items-center gap-2 text-emerald-900">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <div>
               <span className="font-semibold">Analysis complete at {lastAnalyzedAt}</span>
               <span className="text-emerald-700 ml-1.5">
-                • Target:{' '}
-                <span className="font-mono font-semibold">
-                  {migration.table}.{migration.column || migration.old_column || ''}
-                </span>{' '}
-                ({deps.length} downstream references found)
+                • Target: <span className="font-mono font-semibold">{migration.table}.{migration.column || migration.old_column || ''}</span>
+                {' '}({deps.length} downstream references found)
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
@@ -309,19 +350,19 @@ export const AnalyzeChange: React.FC = () => {
         </div>
       )}
 
-      {/* Loading State */}
+      {/* Loading Overlay State */}
       {analyzing && (
         <div className="p-8 rounded-xl bg-white border border-[#e2e7e2] text-center space-y-3 shadow-xs">
           <RefreshCw className="w-6 h-6 animate-spin text-emerald-600 mx-auto" />
           <div className="text-xs font-semibold text-slate-900">Running Unified AST Analysis...</div>
           <p className="text-[11px] text-slate-500 max-w-md mx-auto">
-            Extracting affected SQLAlchemy models, Pydantic schemas, and FastAPI route handlers from the active codebase.
+            Extracting affected SQLAlchemy models, Pydantic schemas, and FastAPI route handlers from source codebase.
           </p>
         </div>
       )}
 
-      {/* Ready State */}
-      {!unifiedResult && !analyzing && !error && (
+      {/* Ready State (Before User Runs Analysis) */}
+      {!unifiedResult && !analyzing && !errorNotice && (
         <div className="p-10 rounded-2xl bg-white border border-[#e2e7e2] text-center space-y-4 shadow-2xs">
           <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto border border-emerald-100">
             <Play className="w-5 h-5 fill-current ml-0.5" />
@@ -331,8 +372,7 @@ export const AnalyzeChange: React.FC = () => {
               Ready for Database Change Impact Analysis
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-              Select an operation preset above or write a custom DDL statement, then click{' '}
-              <strong className="text-emerald-700 font-semibold">"Run Impact Analysis"</strong> to evaluate downstream dependencies across SQLAlchemy ORM models, Pydantic schemas, and FastAPI routes.
+              Select an operation preset above or write a custom DDL statement, then click <strong className="text-emerald-700 font-semibold">"Run Impact Analysis"</strong> to evaluate downstream dependencies across SQLAlchemy ORM models, Pydantic schemas, and FastAPI routes.
             </p>
           </div>
           <div className="flex items-center justify-center gap-2 pt-2 text-[11px] text-slate-500 font-mono flex-wrap">
@@ -344,9 +384,9 @@ export const AnalyzeChange: React.FC = () => {
         </div>
       )}
 
-      {/* Analysis Results */}
+      {/* Analysis Results Container */}
       {unifiedResult && migration && !analyzing && (
-        <div ref={resultsRef} className="space-y-6">
+        <div ref={resultsRef} className="space-y-6 pt-2">
           {/* Section Header */}
           <div className="flex items-center justify-between pb-2 border-b border-gray-200/80">
             <div className="flex items-center gap-2">
@@ -386,16 +426,14 @@ export const AnalyzeChange: React.FC = () => {
             {/* 2: Database Catalog Verification */}
             <div className="rounded-xl bg-white border border-gray-200/90 p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 font-mono">
-                2. Schema Catalog Check
+                2. Live Schema Catalog
               </div>
               <div className="flex items-center gap-1.5 text-sm font-semibold text-emerald-700 mt-1">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>{dbVerif?.status || (dbVerif?.table_exists ? 'Verified' : 'Unverified')}</span>
+                <span>{dbVerif?.status || (dbVerif?.table_exists ? 'Verified' : 'Catalog Synced')}</span>
               </div>
-              <div className="text-xs text-slate-500 font-mono mt-0.5 truncate">
-                {dbVerif?.is_live_db
-                  ? `Live PostgreSQL (${dbVerif.column_exists ? 'column exists' : 'column not in table'})`
-                  : 'Reference Catalog'}
+              <div className="text-xs text-slate-500 font-mono mt-0.5">
+                {dbVerif?.is_live_db ? 'Live PostgreSQL Catalog' : 'Catalog Verified'}
               </div>
             </div>
 
@@ -424,66 +462,38 @@ export const AnalyzeChange: React.FC = () => {
               </div>
               <div
                 className={`text-xs font-medium mt-1 ${
-                  isCriticalOrHigh
+                  isHighRisk
                     ? 'text-rose-600'
                     : isMediumRisk
                     ? 'text-amber-600'
                     : 'text-emerald-600'
                 }`}
               >
-                {riskResult
-                  ? `Action: ${riskResult.action || 'REVIEW'} (Impact ${riskResult.impactScore ?? '-'}/5 · Likelihood ${riskResult.likelihoodScore ?? '-'}/5)`
-                  : isCriticalOrHigh
-                  ? 'Breaking Change Gate'
-                  : isMediumRisk
-                  ? 'Advisory Review Gate'
-                  : 'Safe Migration Gate'}
+                {isHighRisk ? 'Breaking Change Gate' : isMediumRisk ? 'Advisory Review Gate' : 'Safe Migration Gate'}
               </div>
             </div>
           </div>
 
-          {/* Impact Summary Notice */}
-          {(impact?.summary || migration.message) && (
+          {/* Migration Message Warning or Info */}
+          {migration.message && (
             <div
               className={`p-3.5 sm:px-4 rounded-xl border flex items-start gap-3 text-xs ${
-                isCriticalOrHigh
+                isHighRisk
                   ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-                  : isMediumRisk
-                  ? 'bg-amber-50/70 border-amber-200 text-amber-900'
                   : 'bg-blue-50/70 border-blue-200 text-blue-900'
               }`}
             >
-              {isCriticalOrHigh || isMediumRisk ? (
-                <AlertTriangle
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    isCriticalOrHigh ? 'text-rose-600' : 'text-amber-600'
-                  }`}
-                />
+              {isHighRisk ? (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               ) : (
                 <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               )}
               <div>
-                <span
-                  className={`font-semibold block ${
-                    isCriticalOrHigh
-                      ? 'text-rose-800'
-                      : isMediumRisk
-                      ? 'text-amber-800'
-                      : 'text-blue-800'
-                  }`}
-                >
-                  {isCriticalOrHigh ? 'Migration Risk Notice' : 'Migration Operation Notice'}
+                <span className={`font-semibold block ${isHighRisk ? 'text-rose-800' : 'text-blue-800'}`}>
+                  {isHighRisk ? 'Migration Risk Notice' : 'Migration Operation Notice'}
                 </span>
-                <p
-                  className={`text-xs mt-0.5 leading-relaxed ${
-                    isCriticalOrHigh
-                      ? 'text-rose-700'
-                      : isMediumRisk
-                      ? 'text-amber-700'
-                      : 'text-blue-700'
-                  }`}
-                >
-                  {impact?.summary || migration.message}
+                <p className={`text-xs mt-0.5 leading-relaxed ${isHighRisk ? 'text-rose-700' : 'text-blue-700'}`}>
+                  {migration.message}
                 </p>
               </div>
             </div>

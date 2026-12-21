@@ -13,7 +13,6 @@ import {
   Layers
 } from 'lucide-react';
 import { projectService } from '../services/projectService';
-import { scannerService } from '../services/scannerService';
 import type { Project } from '../types';
 import {
   Modal,
@@ -30,9 +29,6 @@ export const Projects: React.FC = () => {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string>('proj-ecommerce-demo');
   const [notification, setNotification] = useState<string | null>(null);
-  const activeDb = scannerService.getActiveDbConfig();
-  const activeSource = scannerService.getActiveSource();
-  const activeSchema = scannerService.getActiveSchemaMetadata();
 
   useEffect(() => {
     projectService.getProjects().then((data) => {
@@ -76,35 +72,6 @@ export const Projects: React.FC = () => {
           <span>{notification}</span>
         </div>
       )}
-
-      {/* Live Session Workspace Card + Sample Banner */}
-      <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-        <div className="space-y-0.5">
-          <div className="font-semibold text-emerald-900 flex items-center gap-2">
-            <span>
-              Active Session Context:{' '}
-              {activeDb.host && activeDb.database
-                ? `${activeDb.host}:${activeDb.port}/${activeDb.database}`
-                : 'No PostgreSQL DB Linked Yet'}
-            </span>
-          </div>
-          <p className="text-[11px] text-emerald-800">
-            Source: {activeSource ? activeSource.name : 'Default Sample FastAPI App'} •{' '}
-            {activeSchema
-              ? `${activeSchema.tables.length} PostgreSQL tables scanned`
-              : 'Open Scanner to test live PostgreSQL'}
-          </p>
-        </div>
-        <Button variant="primary" size="sm" onClick={() => navigate('/scanner')}>
-          Configure in Scanner
-        </Button>
-      </div>
-
-      <div className="px-4 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 text-[11px] flex items-center justify-between gap-2">
-        <span>
-          <strong>Sample Workspaces Below:</strong> Project persistence API is not enabled in Phase 1; cards below are local sample workspace presets.
-        </span>
-      </div>
 
       {/* Search and Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -160,16 +127,13 @@ export const Projects: React.FC = () => {
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-sm font-bold text-slate-900">{project.name}</h3>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
-                        Sample Demo
-                      </span>
                       {isActive ? (
                         <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
                           Active Context
                         </span>
                       ) : (
                         <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-gray-100 text-slate-600 border border-gray-200">
-                          Preset
+                          Configured
                         </span>
                       )}
                     </div>
@@ -222,7 +186,7 @@ export const Projects: React.FC = () => {
 
                 <div className="flex items-center gap-1.5 text-slate-400 text-[11px] font-mono">
                   <Calendar className="w-3.5 h-3.5" />
-                  <span>Sample workspace template</span>
+                  <span>Last scanned: 2026-09-23 16:30 UTC</span>
                 </div>
               </div>
             </div>

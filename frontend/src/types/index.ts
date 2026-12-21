@@ -1,6 +1,6 @@
 /**
  * Core domain types for DBScope Enterprise Database Change Impact Analysis Platform.
- * Matches future FastAPI contracts and keeps mock/service layer decoupled.
+ * Matches FastAPI contracts and unified analysis schemas.
  */
 
 export interface Project {
@@ -82,10 +82,6 @@ export interface DependencyGraphData {
   changed_object: string;
   nodes: DependencyNode[];
   edges: DependencyEdge[];
-  summary?: {
-    total_nodes: number;
-    total_edges: number;
-  };
 }
 
 export interface DependencyItem {
@@ -119,9 +115,31 @@ export interface UnifiedAnalysisResult {
       pydantic_schema: string;
       fastapi_route: string;
     };
+    risk_score?: number;
+    risk_level?: string;
+    recommended_action?: string;
+    reasons?: string[];
   };
   graph: DependencyGraphData;
   is_live_db: boolean;
+  risk_assessment?: {
+    risk_score: number;
+    impact_score: number;
+    likelihood_score: number;
+    risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    recommended_action: string;
+    affected_components: string[];
+    affected_layers: string[];
+    reasons: string[];
+    operation: string;
+    database_object: string;
+    table: string;
+    column?: string;
+    dependency_count: number;
+    impact_factors?: string[];
+    likelihood_factors?: string[];
+    limitations?: string[];
+  };
 }
 
 export interface ImpactComponent {
@@ -137,11 +155,6 @@ export interface ImpactResult {
   changed_object: string;
   affectedCount: number;
   components: ImpactComponent[];
-  operation?: string;
-  explanation?: string;
-  impactCategories?: string[];
-  affectedTables?: string[];
-  affectedColumns?: string[];
 }
 
 export interface RiskEvidence {
@@ -168,7 +181,6 @@ export interface RiskAssessment {
   operation?: string;
   impactFactors?: string[];
   likelihoodFactors?: string[];
-  limitations?: string[];
 }
 
 export interface PlanStep {
@@ -192,49 +204,7 @@ export interface Report {
   proposedMigration: string;
   timestamp: string;
   dependenciesCount: number;
-  riskLevel: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
   planStepsCount: number;
   summary: string;
-}
-
-export interface SchemaColumnMetadata {
-  name: string;
-  data_type: string;
-  is_nullable: boolean;
-  is_primary_key: boolean;
-}
-
-export interface SchemaForeignKeyMetadata {
-  column: string;
-  foreign_table: string;
-  foreign_column: string;
-  constraint_name?: string | null;
-}
-
-export interface SchemaConstraintMetadata {
-  name: string;
-  type: string;
-  column?: string | null;
-}
-
-export interface SchemaIndexMetadata {
-  name: string;
-  table: string;
-  definition: string;
-}
-
-export interface SchemaTableMetadata {
-  name: string;
-  columns: SchemaColumnMetadata[];
-  foreign_keys: SchemaForeignKeyMetadata[];
-  constraints: SchemaConstraintMetadata[];
-  indexes: SchemaIndexMetadata[];
-}
-
-export interface SchemaMetadata {
-  tables: SchemaTableMetadata[];
-  schema_name: string;
-  schemas: string[];
-  total_tables: number;
-  total_columns: number;
 }

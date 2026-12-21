@@ -1,10 +1,5 @@
 import { requestJson } from './api';
-import type {
-  DatabaseConfig,
-  RiskAssessment,
-  SchemaMetadata,
-  UnifiedAnalysisResult,
-} from '../types';
+import type { DatabaseConfig } from '../types';
 
 interface TestConnectionResult {
   success: boolean;
@@ -17,7 +12,6 @@ interface ScanDatabaseResult {
   tablesCount: number;
   columnsCount: number;
   message: string;
-  schemaData?: SchemaMetadata;
 }
 
 interface ZipUploadResult {
@@ -36,148 +30,21 @@ interface GitHubScanResult {
   message?: string;
 }
 
-export interface ActiveTelemetrySnapshot {
-  sql: string;
-  changedObject: string;
-  unified?: UnifiedAnalysisResult;
-  risk?: RiskAssessment;
-  updatedAt?: string;
-}
-
 const DEFAULT_DB_CONFIG: DatabaseConfig = {
   type: 'PostgreSQL',
-  host: '',
+  host: 'localhost',
   port: 5432,
-  database: '',
-  username: '',
-  password: '',
+  database: 'fastapi_demo',
+  username: 'postgres',
+  password: 'password',
 };
 
 let _sessionDbConfig: DatabaseConfig = { ...DEFAULT_DB_CONFIG };
 
 const DB_CONFIG_KEY = 'dbscope_active_db_config';
 const SOURCE_KEY = 'dbscope_active_source';
-const ANALYSIS_TARGET_KEY = 'dbscope_active_analysis_target';
-const SCHEMA_METADATA_KEY = 'dbscope_active_schema_metadata';
-const TELEMETRY_KEY = 'dbscope_active_telemetry';
-
-export const DBSCOPE_STATE_EVENT = 'dbscope:state-changed';
-
-function emitStateChanged(): void {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(DBSCOPE_STATE_EVENT));
-  }
-}
-
-export interface ActiveAnalysisTarget {
-  sql?: string;
-  changedObject: string;
-}
-
-const DEFAULT_ANALYSIS_TARGET: ActiveAnalysisTarget = {
-  sql: 'ALTER TABLE users DROP COLUMN email;',
-  changedObject: 'users.email',
-};
-
-let _sessionAnalysisTarget: ActiveAnalysisTarget = { ...DEFAULT_ANALYSIS_TARGET };
 
 export const scannerService = {
-  /**
-   * Get cached PostgreSQL schema metadata inspected in this session.
-   */
-  getActiveSchemaMetadata(): SchemaMetadata | null {
-    try {
-      const stored = sessionStorage.getItem(SCHEMA_METADATA_KEY);
-      if (stored) {
-        return JSON.parse(stored) as SchemaMetadata;
-      }
-    } catch {
-      // sessionStorage unavailable
-    }
-    return null;
-  },
-
-  /**
-   * Persist inspected PostgreSQL schema metadata for this session.
-   */
-  saveActiveSchemaMetadata(metadata: SchemaMetadata | null): void {
-    try {
-      if (metadata) {
-        sessionStorage.setItem(SCHEMA_METADATA_KEY, JSON.stringify(metadata));
-      } else {
-        sessionStorage.removeItem(SCHEMA_METADATA_KEY);
-      }
-    } catch {
-      // sessionStorage unavailable
-    }
-    emitStateChanged();
-  },
-
-  /**
-   * Get cached analysis & risk telemetry for the current session.
-   */
-  getActiveTelemetry(): ActiveTelemetrySnapshot | null {
-    try {
-      const stored = sessionStorage.getItem(TELEMETRY_KEY);
-      if (stored) {
-        return JSON.parse(stored) as ActiveTelemetrySnapshot;
-      }
-    } catch {
-      // sessionStorage unavailable
-    }
-    return null;
-  },
-
-  /**
-   * Save active analysis & risk telemetry for cross-page display.
-   */
-  saveActiveTelemetry(snapshot: ActiveTelemetrySnapshot | null): void {
-    try {
-      if (snapshot) {
-        sessionStorage.setItem(TELEMETRY_KEY, JSON.stringify(snapshot));
-      } else {
-        sessionStorage.removeItem(TELEMETRY_KEY);
-      }
-    } catch {
-      // sessionStorage unavailable
-    }
-    emitStateChanged();
-  },
-
-  /**
-   * Get the active migration SQL and changed database object for cross-page analysis.
-   */
-  getActiveAnalysisTarget(): ActiveAnalysisTarget {
-    try {
-      const stored = sessionStorage.getItem(ANALYSIS_TARGET_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed && typeof parsed.changedObject === 'string' && parsed.changedObject.trim()) {
-          return {
-            sql: typeof parsed.sql === 'string' ? parsed.sql : undefined,
-            changedObject: parsed.changedObject,
-          };
-        }
-      }
-    } catch {
-      // sessionStorage unavailable
-    }
-    return { ..._sessionAnalysisTarget };
-  },
-
-  /**
-   * Persist the active migration SQL and changed database object across pages.
-   */
-  saveActiveAnalysisTarget(target: ActiveAnalysisTarget): void {
-    _sessionAnalysisTarget = { ...target };
-    try {
-      sessionStorage.setItem(ANALYSIS_TARGET_KEY, JSON.stringify(_sessionAnalysisTarget));
-    } catch {
-      // sessionStorage unavailable
-    }
-    emitStateChanged();
-  },
-
   /**
    * Get current active database configuration, persisting in session memory.
    * Security: Database passwords are never retrieved from or stored in localStorage.
@@ -218,7 +85,6 @@ export const scannerService = {
     } catch {
       // localStorage unavailable
     }
-    emitStateChanged();
   },
 
   /**
@@ -249,12 +115,11 @@ export const scannerService = {
     } catch {
       // localStorage unavailable
     }
-    emitStateChanged();
   },
 
   /**
    * Test PostgreSQL connection in strict read-only mode.
-   * Calls backend POST /api/metadata/test-connection.
+   * Calls backend POST /api/metadata/test-connection with clean fallback if offline.
    */
   async testDatabaseConnection(config: DatabaseConfig): Promise<TestConnectionResult> {
     this.saveActiveDbConfig(config);
@@ -297,8 +162,8 @@ export const scannerService = {
     if (res.isBackendOffline) {
       return {
         success: false,
-        message: 'Backend unavailable',
-        details: 'Unable to reach DBScope backend server. Ensure FastAPI is running on port 8000.',
+        message: 'Connection failed: Backend offline',
+        details: `Unable to connect to PostgreSQL at ${config.host}:${config.port}/${config.database}. DBScope backend server is offline or unreachable on port 8000.`,
       };
     }
 
@@ -315,15 +180,6 @@ export const scannerService = {
    */
   async scanDatabaseSchema(config: DatabaseConfig): Promise<ScanDatabaseResult> {
     this.saveActiveDbConfig(config);
-    if (!config.host || !config.database) {
-      return {
-        success: false,
-        tablesCount: 0,
-        columnsCount: 0,
-        message: 'Database host and database name are required for catalog inspection.',
-      };
-    }
-
     const payload = {
       host: config.host,
       port: config.port,
@@ -333,24 +189,26 @@ export const scannerService = {
       schema_name: 'public',
     };
 
-    const res = await requestJson<SchemaMetadata>('/api/metadata/inspect', {
+    const res = await requestJson<{
+      tables: Array<{ name: string; columns: Array<{ name: string }> }>;
+      schema_name: string;
+      total_tables: number;
+      total_columns: number;
+    }>('/api/metadata/inspect', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
 
     if (res.ok && res.data) {
-      const tablesCount = res.data.total_tables ?? res.data.tables.length;
+      const tablesCount = res.data.total_tables || res.data.tables.length;
       const columnsCount =
-        res.data.total_columns ??
+        res.data.total_columns ||
         res.data.tables.reduce((acc, tbl) => acc + (tbl.columns?.length || 0), 0);
-
-      this.saveActiveSchemaMetadata(res.data);
 
       return {
         success: true,
         tablesCount,
         columnsCount,
-        schemaData: res.data,
         message: `Inspected PostgreSQL schema '${res.data.schema_name}' for ${config.database}. ${tablesCount} tables, ${columnsCount} columns detected.`,
       };
     }
@@ -360,7 +218,7 @@ export const scannerService = {
         success: false,
         tablesCount: 0,
         columnsCount: 0,
-        message: 'Unable to reach DBScope backend server. Ensure FastAPI is running on port 8000.',
+        message: `Failed to inspect database: DBScope backend server is offline. Please start the backend on port 8000.`,
       };
     }
 
@@ -404,16 +262,6 @@ export const scannerService = {
       };
     }
 
-    if (res.isBackendOffline) {
-      return {
-        success: false,
-        filename: file.name,
-        size: `${sizeMb} MB`,
-        status: 'Backend Offline',
-        message: 'Unable to reach DBScope backend server to upload and stage ZIP archive.',
-      };
-    }
-
     return {
       success: false,
       filename: file.name,
@@ -443,7 +291,10 @@ export const scannerService = {
     });
 
     if (res.ok && res.data) {
-      this.saveActiveSource({ name: res.data.repo_name, size: `${res.data.files_count} Python files` });
+      this.saveActiveSource({
+        name: `${res.data.repo_name} (GitHub)`,
+        size: `${res.data.files_count} Python files`,
+      });
       return {
         success: true,
         repoName: res.data.repo_name,
@@ -453,22 +304,67 @@ export const scannerService = {
       };
     }
 
-    if (res.isBackendOffline) {
-      return {
-        success: false,
-        repoName: '',
-        branch: '',
-        status: 'Backend Offline',
-        message: 'Unable to reach DBScope backend server to scan GitHub repository.',
-      };
-    }
-
     return {
       success: false,
       repoName: '',
       branch: '',
       status: 'Connection Failed',
       message: res.error || 'Failed to connect to GitHub repository.',
+    };
+  },
+
+  /**
+   * Query the live backend for current active application source info.
+   */
+  async getActiveSourceInfo(): Promise<{
+    active: boolean;
+    type: string;
+    name?: string;
+    files_count?: number;
+    path?: string;
+    message?: string;
+  }> {
+    const res = await requestJson<{
+      active: boolean;
+      type: string;
+      name?: string;
+      files_count?: number;
+      path?: string;
+      message?: string;
+    }>('/api/source/active');
+
+    if (res.ok && res.data) {
+      if (res.data.active && res.data.name) {
+        this.saveActiveSource({
+          name: res.data.name,
+          size: `${res.data.files_count ?? 0} Python files`,
+        });
+      }
+      return res.data;
+    }
+
+    return {
+      active: false,
+      type: 'sample',
+      name: 'Built-in sample_app',
+      message: 'Running against default sample_app reference workspace.',
+    };
+  },
+
+  /**
+   * Reset backend active source to built-in sample_app reference workspace.
+   */
+  async resetActiveSource(): Promise<{ success: boolean; message: string }> {
+    this.saveActiveSource(null);
+    const res = await requestJson<{ success: boolean; message: string }>('/api/source/reset', {
+      method: 'POST',
+    });
+    if (res.ok && res.data) {
+      return res.data;
+    }
+    return {
+      success: true,
+      message: 'Reset active source to default reference workspace.',
     };
   },
 };

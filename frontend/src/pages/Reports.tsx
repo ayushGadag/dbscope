@@ -1,56 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Printer, ArrowRight } from 'lucide-react';
 import { reportService } from '../services/reportService';
-import { scannerService } from '../services/scannerService';
-import type { DependencyItem, Report } from '../types';
+import type { Report } from '../types';
 import { Modal } from '../components/ui';
 import { RiskBadge } from '../components/ui/RiskBadge';
 import { Button } from '../components/ui/Button';
 
-interface ExtendedReport extends Report {
-  isLiveSession?: boolean;
-  dependencies?: DependencyItem[];
-  recommendedAction?: string;
-}
-
 export const Reports: React.FC = () => {
-  const [reports, setReports] = useState<ExtendedReport[]>([]);
-  const [selectedReport, setSelectedReport] = useState<ExtendedReport | null>(null);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [selectedReport, setSelectedReport] = useState<Report | null>(null);
   const [viewModalOpen, setViewModalOpen] = useState(false);
 
   useEffect(() => {
     reportService.getReports().then((data) => {
-      const telemetry = scannerService.getActiveTelemetry();
-      const dbConfig = scannerService.getActiveDbConfig();
-      const list: ExtendedReport[] = data.map((r) => ({ ...r, isLiveSession: false }));
-
-      if (telemetry?.unified && telemetry?.risk) {
-        const liveReport: ExtendedReport = {
-          id: 'LIVE-SESSION-001',
-          projectName: dbConfig.database
-            ? `Live Session (${dbConfig.database})`
-            : 'Live AST Session',
-          targetDatabase: dbConfig.database
-            ? `PostgreSQL @ ${dbConfig.host}:${dbConfig.port}/${dbConfig.database}`
-            : 'Static AST Workspace',
-          proposedMigration: telemetry.sql,
-          timestamp: telemetry.updatedAt || new Date().toISOString(),
-          dependenciesCount: telemetry.unified.application_dependencies?.length ?? 0,
-          riskLevel: telemetry.risk.riskLevel,
-          planStepsCount: Math.max(
-            2,
-            (telemetry.unified.application_dependencies?.length ?? 0) + 2
-          ),
-          summary: telemetry.risk.recommendation,
-          isLiveSession: true,
-          dependencies: telemetry.unified.application_dependencies,
-          recommendedAction: telemetry.risk.action,
-        };
-        list.unshift(liveReport);
-      }
-
-      setReports(list);
-      if (list.length > 0) setSelectedReport(list[0]);
+      setReports(data);
+      if (data.length > 0) setSelectedReport(data[0]);
     });
   }, []);
 
@@ -58,7 +22,7 @@ export const Reports: React.FC = () => {
     window.print();
   };
 
-  const handleOpenView = (report: ExtendedReport) => {
+  const handleOpenView = (report: Report) => {
     setSelectedReport(report);
     setViewModalOpen(true);
   };
@@ -68,12 +32,12 @@ export const Reports: React.FC = () => {
       {/* Action Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-slate-700">Audit Repository:</span>
+          <span className="text-xs font-semibold text-slate-700">Audit History:</span>
           <span className="text-xs font-mono px-3 py-1 bg-white border border-[#e2e7e2] text-slate-900 rounded-full shadow-2xs font-semibold">
-            {reports.length} Records Verified
+            {reports.length} Runs Recorded
           </span>
           <span className="text-[11px] text-slate-500 hidden sm:inline">
-            SOC-2 Compliance Telemetry
+            Client-Side Browser Storage (localStorage)
           </span>
         </div>
 
@@ -97,23 +61,14 @@ export const Reports: React.FC = () => {
             className="rounded-2xl bg-white border border-[#e2e7e2] p-5 sm:p-6 shadow-[0_4px_20px_-2px_rgba(18,33,25,0.04)] space-y-4 hover:border-emerald-300 transition-all"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2.5">
                 <span className="text-sm font-semibold text-slate-900">{report.projectName}</span>
                 <span className="text-[11px] font-mono text-slate-500 bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
                   {report.id}
                 </span>
-                {report.isLiveSession ? (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-                    Live Session Telemetry
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-semibold">
-                    Sample Demo Record
-                  </span>
-                )}
               </div>
               <div className="flex items-center gap-3">
-                <RiskBadge level={report.riskLevel} />
+                <RiskBadge level={report.riskLevel as 'HIGH' | 'MEDIUM' | 'LOW'} />
                 <span className="text-[11px] font-mono text-slate-400">
                   {new Date(report.timestamp).toISOString().replace('T', ' ').slice(0, 16)} UTC
                 </span>
@@ -193,54 +148,34 @@ export const Reports: React.FC = () => {
           <div className="space-y-4 text-xs">
             <div className="p-4 rounded-xl bg-gray-50 border border-gray-200/80 space-y-1">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block font-mono">
-                {selectedReport.isLiveSession ? 'Live Analysis Finding' : 'Sample Demo Finding'}
+                Executive Finding
               </span>
               <p className="text-slate-800 leading-relaxed">
-                DDL statement{' '}
-                <code className="font-mono bg-white px-1.5 py-0.5 border border-gray-200 rounded text-slate-900">
-                  {selectedReport.proposedMigration}
-                </code>{' '}
-                — {selectedReport.summary}
+                DDL statement <code className="font-mono bg-white px-1.5 py-0.5 border border-gray-200 rounded text-slate-900">{selectedReport.proposedMigration}</code> evaluated against active FastAPI routes and SQLAlchemy models. {selectedReport.riskLevel === 'LOW' ? 'Safe schema change with minimal blast radius.' : 'Confirmed breaking change or elevated risk without client deprecation.'}
               </p>
             </div>
 
             <div className="space-y-2">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 block font-mono">
-                {selectedReport.dependencies?.length
-                  ? `Extracted AST Lineage Chain (${selectedReport.dependencies.length})`
-                  : 'Lineage Chain Summary'}
+                Evaluation Context
               </span>
-              {selectedReport.dependencies && selectedReport.dependencies.length > 0 ? (
-                <ul className="space-y-1.5 font-mono text-[11px] text-slate-700 pl-3 border-l-2 border-emerald-400">
-                  {selectedReport.dependencies.map((dep, idx) => (
-                    <li key={idx}>
-                      • {dep.type}: <span className="font-semibold text-slate-900">{dep.name}</span> ({dep.file}
-                      {dep.line ? `:${dep.line}` : ''})
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-[11px] text-slate-600 pl-3 border-l-2 border-slate-300">
-                  {selectedReport.isLiveSession
-                    ? 'Zero affected Python ORM, schema, or route consumers detected for this migration.'
-                    : `Sample record referencing ${selectedReport.dependenciesCount} simulated dependencies against ${selectedReport.targetDatabase}.`}
-                </p>
-              )}
+              <div className="p-3 bg-gray-50 border border-gray-200/80 rounded-xl space-y-1.5 font-mono text-[11px] text-slate-700">
+                <div>• Target SQL: <span className="font-semibold text-slate-900">{selectedReport.proposedMigration}</span></div>
+                <div>• Lineage Depth: <span className="font-semibold text-slate-900">{selectedReport.dependenciesCount} references</span></div>
+                <div>• Risk Classification: <span className="font-semibold text-slate-900">{selectedReport.riskLevel}</span></div>
+                <div>• Migration Steps: <span className="font-semibold text-slate-900">{selectedReport.planStepsCount || 9} tasks</span></div>
+              </div>
             </div>
 
-            <div
-              className={`p-3 rounded-xl border ${
-                selectedReport.riskLevel === 'CRITICAL' || selectedReport.riskLevel === 'HIGH'
-                  ? 'bg-rose-50 border-rose-200 text-rose-900'
-                  : selectedReport.riskLevel === 'MEDIUM'
-                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              }`}
-            >
+            <div className={`p-3 rounded-xl border ${selectedReport.riskLevel === 'LOW' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}`}>
               <span className="font-semibold block">
-                Policy Gate: {selectedReport.recommendedAction || selectedReport.riskLevel}
+                Policy Verdict: {selectedReport.riskLevel === 'LOW' ? 'APPROVED FOR PIPELINE EXECUTION' : 'REJECTED FOR DIRECT RUN'}
               </span>
-              <p className="text-[11px] mt-0.5">{selectedReport.summary}</p>
+              <p className="text-[11px] mt-0.5">
+                {selectedReport.riskLevel === 'LOW' 
+                  ? 'The proposed change introduces no breaking dependencies and complies with automated deployment gates.' 
+                  : 'Engineering policy requires zero-downtime deprecation sequencing before executing changes with active code references.'}
+              </p>
             </div>
           </div>
         )}

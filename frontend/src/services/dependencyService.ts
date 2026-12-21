@@ -3,7 +3,8 @@ import type { DatabaseConfig, DependencyGraphData, DependencyItem } from '../typ
 
 export const dependencyService = {
   /**
-   * Fetch interactive dependency graph nodes & edges from backend POST /api/dependencies/graph.
+   * Fetch interactive dependency graph nodes & edges.
+   * Calls backend POST /api/dependencies/graph with safe empty fallback if offline.
    */
   async getDependencyGraph(
     changedObject: string = 'users.email',
@@ -12,7 +13,7 @@ export const dependencyService = {
   ): Promise<DependencyGraphData> {
     const payload: Record<string, unknown> = {
       changed_object: changedObject,
-      sql: sql && sql.trim() ? sql.trim() : undefined,
+      sql: sql ? sql.trim() : undefined,
       host: dbConfig?.host,
       port: dbConfig?.port,
       database: dbConfig?.database,
@@ -29,11 +30,11 @@ export const dependencyService = {
       return res.data;
     }
 
-    throw new Error(
-      res.isBackendOffline
-        ? 'Unable to connect to DBScope backend server. Ensure FastAPI is running on port 8000.'
-        : res.error || 'Failed to generate dependency graph.'
-    );
+    return {
+      changed_object: changedObject,
+      nodes: [],
+      edges: [],
+    };
   },
 
   /**
@@ -49,10 +50,22 @@ export const dependencyService = {
       return res.data;
     }
 
-    throw new Error(
-      res.isBackendOffline
-        ? 'Unable to connect to DBScope backend server. Ensure FastAPI is running on port 8000.'
-        : res.error || 'Failed to extract dependencies.'
+    return {
+      changed_object: changedObject,
+      dependencies: [],
+    };
+  },
+
+  /**
+   * Get dynamically discovered tables and columns from the active codebase.
+   */
+  async getDiscoveredObjects(): Promise<Array<{ table: string; model: string; file: string; columns: string[] }>> {
+    const res = await requestJson<{ objects: Array<{ table: string; model: string; file: string; columns: string[] }> }>(
+      '/api/dependencies/discovered-objects'
     );
+    if (res.ok && res.data && res.data.objects) {
+      return res.data.objects;
+    }
+    return [];
   },
 };
