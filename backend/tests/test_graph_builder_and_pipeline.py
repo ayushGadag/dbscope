@@ -249,6 +249,71 @@ class TestUnifiedAnalysisService:
         assert result["database_verification"]["table_exists"] is True
         assert result["database_verification"]["column_exists"] is True
 
+    def test_unified_service_drop_column_includes_impact_and_risk(self):
+        """DROP_COLUMN unified result includes full impact_analysis and risk_assessment plus legacy fields."""
+        service = UnifiedAnalysisService()
+        result = service.analyze(sql="ALTER TABLE users DROP COLUMN email;")
+
+        # Existing fields preserved
+        for key in (
+            "migration",
+            "database_verification",
+            "application_dependencies",
+            "potential_impact",
+            "graph",
+            "is_live_db",
+        ):
+            assert key in result
+
+        impact = result["impact_analysis"]
+        risk = result["risk_assessment"]
+        assert impact["operation"] == "DROP_COLUMN"
+        assert impact["changed_object"] == "users.email"
+        assert impact["dependency_count"] == 3
+        assert risk["risk_score"] == 8.0
+        assert risk["risk_level"] == "CRITICAL"
+        assert risk["recommended_action"] == "REVIEW"
+
+    def test_unified_service_add_column_includes_impact_and_risk(self):
+        """ADD_COLUMN unified result includes LOW risk / ALLOW from RiskAssessmentService."""
+        service = UnifiedAnalysisService()
+        result = service.analyze(sql="ALTER TABLE users ADD COLUMN age INTEGER;")
+
+        assert result["potential_impact"]["severity"] == "Low"
+        assert result["impact_analysis"]["operation"] == "ADD_COLUMN"
+        assert result["impact_analysis"]["dependency_count"] == 0
+        assert result["risk_assessment"]["risk_score"] == 0.4
+        assert result["risk_assessment"]["risk_level"] == "LOW"
+        assert result["risk_assessment"]["recommended_action"] == "ALLOW"
+
+    def test_unified_service_rename_column_includes_impact_and_risk(self):
+        """RENAME_COLUMN unified result reuses ImpactAnalysisService and RiskAssessmentService."""
+        service = UnifiedAnalysisService()
+        result = service.analyze(sql="ALTER TABLE users RENAME COLUMN email TO contact_email;")
+
+        assert result["migration"]["operation"] == "RENAME_COLUMN"
+        assert result["migration"]["old_column"] == "email"
+        assert result["migration"]["new_column"] == "contact_email"
+        assert "potential_impact" in result
+        assert result["impact_analysis"]["operation"] == "RENAME_COLUMN"
+        assert result["impact_analysis"]["changed_object"] == "users.email"
+        assert result["impact_analysis"]["dependency_count"] == 3
+        assert result["risk_assessment"]["operation"] == "RENAME_COLUMN"
+        assert result["risk_assessment"]["risk_score"] == 8.0
+        assert result["risk_assessment"]["risk_level"] == "CRITICAL"
+        assert result["risk_assessment"]["recommended_action"] == "REVIEW"
+
+        # Verify HTTP endpoint schema serializes new optional fields
+        res = client.post(
+            "/api/dependencies/unified",
+            json={"sql": "ALTER TABLE users RENAME COLUMN email TO contact_email;"},
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["impact_analysis"]["operation"] == "RENAME_COLUMN"
+        assert payload["risk_assessment"]["risk_level"] == "CRITICAL"
+        assert "potential_impact" in payload
+
 
 class TestGraphAPIEndpoint:
     """Test suite for /api/dependencies/graph API endpoint."""

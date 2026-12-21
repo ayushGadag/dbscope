@@ -237,3 +237,185 @@ class TestSourceUploadAPI:
         res = client.post("/api/source/upload-zip", files=files)
         assert res.status_code == 400
         assert "only .zip" in res.json()["detail"].lower()
+
+    def test_missing_custom_source_dir_raises_runtime_error(self, tmp_path):
+        """Deleted custom active source dir must raise RuntimeError instead of falling back to sample_app."""
+        import shutil
+        from dbscope.source.connector import (
+            get_active_source_dir,
+            get_active_source_info,
+            reset_active_source,
+            set_active_source,
+        )
+
+        custom_dir = tmp_path / "custom_repo"
+        custom_dir.mkdir()
+        (custom_dir / "models.py").write_text("class Item:\n    pass\n", encoding="utf-8")
+
+        try:
+            set_active_source(path=custom_dir, source_type="zip", name="custom_repo.zip")
+            assert get_active_source_dir() == custom_dir.resolve()
+
+            shutil.rmtree(custom_dir)
+
+            with pytest.raises(RuntimeError, match="does not exist or is inaccessible"):
+                get_active_source_dir()
+
+            info = get_active_source_info()
+            assert info["active"] is False
+            assert info["status"] == "missing"
+        finally:
+            reset_active_source(to_sample=True)
+
+    def test_cleanup_source_dir_protects_active_and_ignores_none(self, tmp_path):
+        """cleanup_source_dir(None) and cleanup_source_dir(active_dir) must not delete the active repo."""
+        from dbscope.source.connector import (
+            cleanup_source_dir,
+            get_active_source_dir,
+            reset_active_source,
+            set_active_source,
+        )
+
+        active_dir = tmp_path / "perm_active_repo"
+        active_dir.mkdir()
+        marker = active_dir / "models.py"
+        marker.write_text("class KeepMe:\n    pass\n", encoding="utf-8")
+
+        try:
+            set_active_source(path=active_dir, source_type="zip", name="perm.zip")
+            cleanup_source_dir(None)
+            cleanup_source_dir(active_dir)
+            assert active_dir.exists()
+            assert marker.exists()
+            assert get_active_source_dir() == active_dir.resolve()
+        finally:
+            reset_active_source(to_sample=True)
+
+    def test_corrupt_state_file_and_reset_to_none(self, tmp_path, monkeypatch):
+        """Corrupt JSON state raises/reports error explicitly; reset_active_source(False) reports 'none'."""
+        import dbscope.source.connector as connector
+
+        fake_state = tmp_path / "dbscope_active_state.json"
+        monkeypatch.setattr(connector, "_STATE_FILE", fake_state)
+        monkeypatch.setattr(connector, "_ACTIVE_SOURCE_DIR", None)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+        fake_state.write_text("{corrupt json", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="Failed to read persisted active source state"):
+            connector.get_active_source_dir()
+
+        corrupt_info = connector.get_active_source_info()
+        assert corrupt_info["active"] is False
+        assert corrupt_info["status"] == "error"
+
+        connector.reset_active_source(to_sample=False)
+        none_info = connector.get_active_source_info()
+        assert none_info["active"] is False
+        assert none_info["status"] == "none"
+        assert none_info["source_type"] == "none"
+        assert none_info["path"] is None
+        with pytest.raises(RuntimeError, match="No source repository is currently active"):
+            connector.get_active_source_dir()
+
+    def test_cleanup_source_dir_protects_persisted_repo_and_parent(self, tmp_path, monkeypatch):
+        """cleanup_source_dir must protect persisted active repo and any parent dir containing it."""
+        import dbscope.source.connector as connector
+
+        fake_state = tmp_path / "state.json"
+        monkeypatch.setattr(connector, "_STATE_FILE", fake_state)
+        monkeypatch.setattr(connector, "_ACTIVE_SOURCE_DIR", None)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+        parent_dir = tmp_path / "repos_parent"
+        persisted_repo = parent_dir / "active_repo"
+        unrelated_tmp = tmp_path / "unrelated_temp"
+        persisted_repo.mkdir(parents=True)
+        unrelated_tmp.mkdir()
+        (persisted_repo / "models.py").write_text("class Keep:\n    pass\n", encoding="utf-8")
+        (unrelated_tmp / "junk.py").write_text("# temp\n", encoding="utf-8")
+
+        connector.set_active_source(path=persisted_repo, source_type="zip", name="active.zip")
+        # Simulate restart where in-memory _ACTIVE_SOURCE_DIR is cleared
+        monkeypatch.setattr(connector, "_ACTIVE_SOURCE_DIR", None)
+
+        connector.cleanup_source_dir(None)
+        connector.cleanup_source_dir(persisted_repo)
+        connector.cleanup_source_dir(parent_dir)
+        assert persisted_repo.exists()
+        assert (persisted_repo / "models.py").exists()
+
+        connector.cleanup_source_dir(unrelated_tmp)
+        assert not unrelated_tmp.exists()
+
+    def test_cleanup_source_dir_protects_child_dir_inside_persisted_repo(self, tmp_path, monkeypatch):
+        """cleanup_source_dir must not delete a subdirectory inside the persisted active repo."""
+        import dbscope.source.connector as connector
+
+        fake_state = tmp_path / "state.json"
+        monkeypatch.setattr(connector, "_STATE_FILE", fake_state)
+        monkeypatch.setattr(connector, "_ACTIVE_SOURCE_DIR", None)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+        persisted_repo = tmp_path / "active_repo"
+        child_dir = persisted_repo / "app" / "routes"
+        child_file = child_dir / "users.py"
+        child_dir.mkdir(parents=True)
+        child_file.write_text("# route\n", encoding="utf-8")
+
+        connector.set_active_source(path=persisted_repo, source_type="zip", name="active.zip")
+        # Simulate restart where in-memory _ACTIVE_SOURCE_DIR is cleared
+        monkeypatch.setattr(connector, "_ACTIVE_SOURCE_DIR", None)
+
+        connector.cleanup_source_dir(child_dir)
+        connector.cleanup_source_dir(persisted_repo / "app")
+        assert child_dir.exists()
+        assert child_file.exists()
+
+    def test_upload_and_github_unexpected_errors_return_500_and_preserve_active(self, tmp_path):
+        """Unexpected errors in ZIP/GitHub routes return 500, clean temp dirs, and keep prior active repo."""
+        from dbscope.source.connector import (
+            get_active_source_dir,
+            reset_active_source,
+            set_active_source,
+        )
+
+        existing_dir = tmp_path / "existing_active"
+        existing_dir.mkdir()
+        (existing_dir / "app.py").write_text("# active\n", encoding="utf-8")
+
+        created_gh_dirs = []
+        orig_mkdtemp = __import__("tempfile").mkdtemp
+
+        def tracking_mkdtemp(prefix=""):
+            d = orig_mkdtemp(prefix=prefix)
+            if prefix == "dbscope_github_":
+                created_gh_dirs.append(Path(d))
+            return d
+
+        try:
+            set_active_source(path=existing_dir, source_type="zip", name="existing.zip")
+
+            with patch("dbscope.api.routes.source.validate_and_extract_zip", side_effect=TypeError("boom")):
+                res_zip = client.post(
+                    "/api/source/upload-zip",
+                    files={"file": ("broken.zip", b"not-empty", "application/zip")},
+                )
+            assert res_zip.status_code == 500
+            assert get_active_source_dir() == existing_dir.resolve()
+            assert existing_dir.exists()
+
+            with (
+                patch("dbscope.api.routes.source.tempfile.mkdtemp", side_effect=tracking_mkdtemp),
+                patch("dbscope.api.routes.source.fetch_github_repository", side_effect=KeyError("unexpected")),
+            ):
+                res_gh = client.post(
+                    "/api/source/github",
+                    json={"url": "https://github.com/octocat/hello-world"},
+                )
+            assert res_gh.status_code == 500
+            assert get_active_source_dir() == existing_dir.resolve()
+            assert existing_dir.exists()
+            assert len(created_gh_dirs) == 1
+            assert not created_gh_dirs[0].exists()
+        finally:
+            reset_active_source(to_sample=True)

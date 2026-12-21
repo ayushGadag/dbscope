@@ -10,8 +10,10 @@ from typing import Any, Dict, List, Optional
 
 from dbscope.dependencies.extractor import DependencyExtractor
 from dbscope.dependencies.graph_builder import GraphBuilder
+from dbscope.impact.service import ImpactAnalysisService
 from dbscope.metadata.service import PostgresMetadataService
 from dbscope.migration_parser import parse_migration
+from dbscope.risk.service import RiskAssessmentService
 from dbscope.source.connector import (
     cleanup_source_dir,
     fetch_github_repository,
@@ -30,6 +32,8 @@ class UnifiedAnalysisService:
     - Source code acquisition -> dbscope.source.connector
     - AST dependency extraction -> dbscope.dependencies.extractor.DependencyExtractor
     - Graph dataset construction -> dbscope.dependencies.graph_builder.GraphBuilder
+    - Impact analysis -> dbscope.impact.service.ImpactAnalysisService
+    - Risk assessment -> dbscope.risk.service.RiskAssessmentService
     """
 
     def __init__(self, default_source_dir: Optional[Path] = None):
@@ -317,15 +321,32 @@ class UnifiedAnalysisService:
                 "updates": updates,
             }
 
+            parsed_migration = parsed_info["parsed"] if parsed_info else {
+                "operation": operation,
+                "table": table_name,
+                "column": column_name,
+            }
+
+            # Step 10: Reuse ImpactAnalysisService and RiskAssessmentService
+            impact_service = ImpactAnalysisService(default_source_dir=self.default_source_dir)
+            impact_analysis = impact_service.compute_impact(
+                parsed_migration=parsed_migration,
+                changed_object=target_object,
+                dependencies=dependencies,
+                graph=graph,
+                data_type=db_ver.get("data_type"),
+            )
+
+            risk_service = RiskAssessmentService(default_source_dir=self.default_source_dir)
+            risk_assessment = risk_service.assess_risk(impact_analysis)
+
             return {
-                "migration": parsed_info["parsed"] if parsed_info else {
-                    "operation": operation,
-                    "table": table_name,
-                    "column": column_name,
-                },
+                "migration": parsed_migration,
                 "database_verification": db_ver,
                 "application_dependencies": dependencies,
                 "potential_impact": potential_impact,
+                "impact_analysis": impact_analysis,
+                "risk_assessment": risk_assessment,
                 "graph": graph,
                 "is_live_db": db_ver.get("is_live_db", False),
             }

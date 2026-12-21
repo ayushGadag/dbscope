@@ -126,10 +126,12 @@ class UnifiedAnalysisRequest(BaseModel):
 
 
 class UnifiedAnalysisResponse(BaseModel):
-    """Comprehensive analysis combining migration, DB verification, AST dependencies, and graph."""
+    """Comprehensive analysis combining migration, DB verification, AST dependencies, impact, risk, and graph."""
     migration: Dict[str, Any]
     database_verification: Dict[str, Any]
     application_dependencies: List[DependencyItem]
     potential_impact: Dict[str, Any]
+    impact_analysis: Optional[Dict[str, Any]] = None
+    risk_assessment: Optional[Dict[str, Any]] = None
     graph: DependencyGraphResponse
     is_live_db: bool = False
