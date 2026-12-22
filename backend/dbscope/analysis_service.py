@@ -305,6 +305,32 @@ class UnifiedAnalysisService:
                     "pydantic_schema": f"Add {column_name} to Pydantic schemas if exposed via API.",
                     "fastapi_route": "No current endpoint dependencies affected.",
                 }
+            elif operation == "RENAME_COLUMN":
+                old_col = (parsed_info["parsed"].get("old_column") if parsed_info else None) or column_name
+                new_col = (parsed_info["parsed"].get("new_column") if parsed_info else None) or "new_column"
+                severity = "High" if dependencies else "Low"
+                summary = (
+                    f"Identifier change: Renaming column '{old_col}' to '{new_col}' in table '{table_name}' affects {len(dependencies)} application components and can break references to '{table_name}.{old_col}'."
+                    if dependencies
+                    else f"Identifier change: Renaming column '{old_col}' to '{new_col}' in table '{table_name}' can break external references to '{table_name}.{old_col}', though no references were detected in application source code."
+                )
+                updates = {
+                    "orm_model": (
+                        f"Update {orm_deps[0]['name']} mapping to reference '{new_col}'."
+                        if orm_deps
+                        else "No ORM model update required."
+                    ),
+                    "pydantic_schema": (
+                        f"Update {schema_deps[0]['name']} field or alias for '{new_col}'."
+                        if schema_deps
+                        else "No schema update required."
+                    ),
+                    "fastapi_route": (
+                        f"Verify {len(route_deps)} endpoint(s) consuming affected schemas."
+                        if route_deps
+                        else "No endpoint routes affected."
+                    ),
+                }
             else:
                 severity = "Medium"
                 summary = f"Modification change ({operation}) on column '{column_name}'."

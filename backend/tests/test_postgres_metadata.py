@@ -3,6 +3,7 @@ Unit & integration tests for Feature 2: PostgreSQL Schema / Metadata Analyzer.
 Tests metadata transformation, password sanitization, connection error handling, and API.
 """
 
+import os
 import sys
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -274,17 +275,21 @@ class TestMetadataAPI:
         assert "appuser:****@127.0.0.1" in detail
 
 
+@pytest.mark.skipif(
+    not os.environ.get("DBSCOPE_TEST_DATABASE_URL", "").strip(),
+    reason="DBSCOPE_TEST_DATABASE_URL environment variable is not set; skipping live PostgreSQL integration test.",
+)
 class TestLivePostgresIndexExtraction:
     """Live integration tests against the running Docker PostgreSQL 16 test database."""
-
-    LIVE_DB_URL = "postgresql://dbscope:dbscope123@localhost:5432/dbscope_test"
 
     def test_live_service_extracts_indexes_matching_pg_indexes(self):
         """Verify PostgresMetadataService extracts exact indexes from live dbscope_test database."""
         import psycopg
         import psycopg.rows
 
-        with psycopg.connect(self.LIVE_DB_URL, connect_timeout=3) as conn:
+        live_db_url = os.environ["DBSCOPE_TEST_DATABASE_URL"].strip()
+
+        with psycopg.connect(live_db_url, connect_timeout=3) as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute("SET TRANSACTION READ ONLY;")
                 cur.execute(
@@ -303,7 +308,7 @@ class TestLivePostgresIndexExtraction:
                 }
             )
 
-        service = PostgresMetadataService(connection_url=self.LIVE_DB_URL)
+        service = PostgresMetadataService(connection_url=live_db_url)
         result = service.inspect_schema(schema_name="public")
 
         assert "pg_toast" not in result["schemas"]
@@ -328,12 +333,9 @@ class TestLivePostgresIndexExtraction:
 
     def test_live_api_inspect_returns_indexes(self):
         """Verify POST /api/metadata/inspect returns structured index metadata from live PostgreSQL."""
+        live_db_url = os.environ["DBSCOPE_TEST_DATABASE_URL"].strip()
         payload = {
-            "host": "localhost",
-            "port": 5432,
-            "database": "dbscope_test",
-            "username": "dbscope",
-            "password": "dbscope123",
+            "connection_url": live_db_url,
             "schema_name": "public",
         }
         response = client.post("/api/metadata/inspect", json=payload)

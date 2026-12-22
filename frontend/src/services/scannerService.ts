@@ -39,7 +39,7 @@ const DEFAULT_DB_CONFIG: DatabaseConfig = {
   password: 'password',
 };
 
-let _sessionDbConfig: DatabaseConfig = { ...DEFAULT_DB_CONFIG };
+let _sessionDbConfig: DatabaseConfig | null = null;
 
 const DB_CONFIG_KEY = 'dbscope_active_db_config';
 const SOURCE_KEY = 'dbscope_active_source';
@@ -50,7 +50,7 @@ export const scannerService = {
    * Security: Database passwords are never retrieved from or stored in localStorage.
    */
   getActiveDbConfig(): DatabaseConfig {
-    if (_sessionDbConfig.host || _sessionDbConfig.database) {
+    if (_sessionDbConfig) {
       return { ..._sessionDbConfig };
     }
     try {
@@ -63,7 +63,7 @@ export const scannerService = {
           port: parsed.port || 5432,
           database: parsed.database || '',
           username: parsed.username || '',
-          password: _sessionDbConfig.password || '',
+          password: '',
         };
       }
     } catch {

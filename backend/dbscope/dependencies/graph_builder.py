@@ -4,6 +4,7 @@ Transforms database metadata and AST-extracted application dependencies
 into a structured dependency graph dataset (nodes, edges, summary).
 """
 
+import re
 from typing import Any, Dict, List, Optional
 
 
@@ -178,9 +179,12 @@ class GraphBuilder:
 
         # 5. Pydantic Schema Nodes
         schema_node_ids: List[str] = []
+        schema_node_by_model: Dict[str, str] = {}
         for i, dep in enumerate(schema_deps):
             node_id = f"schema:{dep['name']}"
             schema_node_ids.append(node_id)
+            schema_model_name = dep["name"].split(".", 1)[0]
+            schema_node_by_model.setdefault(schema_model_name, node_id)
             source_loc = f"{dep.get('file', '')}:{dep.get('line', '')}".rstrip(":")
             nodes.append({
                 "id": node_id,
@@ -235,11 +239,18 @@ class GraphBuilder:
                     "line": dep.get("line"),
                 },
             })
-            # Connect from schema node if available, else from ORM model or column
+            # Connect from matching response_model schema node if declared, else preserve fallback
+            rel_text = dep.get("relationship") or ""
+            match = re.search(r"response_model\s*=\s*([A-Za-z_][A-Za-z0-9_]*)", rel_text)
+            matched_schema_id = schema_node_by_model.get(match.group(1)) if match else None
             prev_source = (
-                schema_node_ids[0]
-                if schema_node_ids
-                else (orm_node_ids[0] if orm_node_ids else col_id)
+                matched_schema_id
+                if matched_schema_id
+                else (
+                    schema_node_ids[0]
+                    if schema_node_ids
+                    else (orm_node_ids[0] if orm_node_ids else col_id)
+                )
             )
             edges.append({
                 "id": f"e:{prev_source}->{node_id}",

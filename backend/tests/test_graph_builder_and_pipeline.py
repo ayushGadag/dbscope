@@ -131,6 +131,59 @@ class TestGraphBuilder:
         assert graph["summary"]["total_nodes"] == 3
         assert graph["summary"]["total_edges"] == 2
 
+    def test_route_connects_to_matching_response_model_schema(self):
+        """Routes declaring response_model must connect to their matching Pydantic schema node."""
+        dependencies = [
+            {
+                "name": "User.email",
+                "type": "orm_model",
+                "file": "models.py",
+                "line": 10,
+                "relationship": "maps to ORM attribute",
+            },
+            {
+                "name": "UserOut.email",
+                "type": "pydantic_schema",
+                "file": "schemas.py",
+                "line": 20,
+                "relationship": "represented by Pydantic field",
+            },
+            {
+                "name": "UserCreate.email",
+                "type": "pydantic_schema",
+                "file": "schemas.py",
+                "line": 30,
+                "relationship": "represented by Pydantic field",
+            },
+            {
+                "name": "GET /users/{id}",
+                "type": "fastapi_route",
+                "file": "routes.py",
+                "line": 40,
+                "relationship": "Declares response_model=UserOut",
+            },
+            {
+                "name": "POST /users",
+                "type": "fastapi_route",
+                "file": "routes.py",
+                "line": 50,
+                "relationship": "Declares response_model=UserCreate",
+            },
+        ]
+
+        builder = GraphBuilder()
+        graph = builder.build_graph("users.email", dependencies=dependencies)
+
+        route_edges = {
+            (e["source"], e["target"])
+            for e in graph["edges"]
+            if e["target"].startswith("route:")
+        }
+        assert ("schema:UserOut.email", "route:GET /users/{id}") in route_edges
+        assert ("schema:UserCreate.email", "route:POST /users") in route_edges
+        assert ("schema:UserCreate.email", "route:GET /users/{id}") not in route_edges
+        assert ("schema:UserOut.email", "route:POST /users") not in route_edges
+
 
 class TestObjectMatching:
     """Test suite for connecting database objects to application code references."""

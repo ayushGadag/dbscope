@@ -460,8 +460,8 @@ export const DashboardLayout: React.FC = () => {
 
               {/* Floating Tag Pill 1: Risk Gate (Top Left) */}
               <div className="absolute -top-1 left-2 px-3 py-1 rounded-full bg-white text-slate-800 text-xs font-semibold shadow-md flex items-center gap-1.5 animate-bounce [animation-duration:3s]">
-                <span className="w-2 h-2 rounded-full bg-rose-500" />
-                <span>Gate: BLOCK</span>
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                <span>Policy Gate</span>
               </div>
 
               {/* Floating Tag Pill 2: AST Parser (Right Side) */}
@@ -470,10 +470,10 @@ export const DashboardLayout: React.FC = () => {
                 <span>AST Parser</span>
               </div>
 
-              {/* Floating Tag Pill 3: Zero Downtime (Bottom Left) */}
+              {/* Floating Tag Pill 3: Read-Only Mode (Bottom Left) */}
               <div className="absolute -bottom-2 left-6 px-3 py-1 rounded-full bg-white text-slate-800 text-xs font-semibold shadow-md flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                <span>Zero Downtime Safe</span>
+                <span>Read-Only AST</span>
               </div>
 
             </div>
